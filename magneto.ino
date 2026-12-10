@@ -149,8 +149,11 @@ static DNSServer dns;
 #define LOCK() xSemaphoreTake(engMtx, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(engMtx)
 
+static bool booted = false;     // setup() has finished: a pin change may energise the LED rail now
+
 static void applyHardware() {
   ledsApply(cfg.pins);
+  if (booted) ledsPower(true);
   coilInit(cfg.pins.drive);
   batBegin(cfg.pins.bat);
 }
@@ -1127,6 +1130,12 @@ void setup() {
   ArduinoOTA.onEnd([]() { Serial.println("OTA end"); });
   ArduinoOTA.onError([](ota_error_t e) { otaBusy = false; Serial.printf("OTA error %u\n", (unsigned)e); });
   ArduinoOTA.begin();
+
+  // Last: three LED legs' worth of inrush, ramped, with the board already up. Doing this during
+  // early boot is a brown-out risk, and a board that browns out at boot looks exactly like a
+  // failing upload when esptool is the thing talking to it.
+  booted = true;
+  ledsPower(true);
 
   Serial.printf("Magneto %s  reset: %s  brown-outs: %lu  free heap %lu  psram %lu\n", FW_VERSION, rstName,
                 (unsigned long)boCount, (unsigned long)ESP.getFreeHeap(), (unsigned long)ESP.getFreePsram());

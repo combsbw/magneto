@@ -28,6 +28,12 @@ struct LedInput {
   float dataVal;       // the selected feedback value (already picked by led.dataSrc)
 };
 
-void ledsApply(const mg::Pins& pins);                       // claim / re-claim the four pins, output dark
+void ledsApply(const mg::Pins& pins);   // claim / re-claim the pins, output dark
+
+// The RGB common rail. It starts de-energised so three legs' worth of inrush does not land in the
+// middle of boot; raise it once the board is up. Ramped, not stepped. A board whose common is tied
+// to a rail in hardware (pins.com = -1) ignores this.
+void ledsPower(bool on);
+bool ledsPowered();
 void ledsRender(const mg::Config& cfg, const LedInput& in, int64_t nowUs);
 void ledsDark();

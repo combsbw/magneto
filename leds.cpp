@@ -11,16 +11,19 @@ static const int PWM_FREQ = 5000;
 static const int PWM_BITS = 12;
 static const int PWM_MAX = (1 << PWM_BITS) - 1;
 
+static const int COM_CH = 4;        // the common rail gets its own channel, for the soft start
+
 static int8_t gRgbPin[3] = {-1, -1, -1};
 static int8_t gCoilPin = -1, gComPin = -1;
 static bool gAnode = true, gCoilLow = false;
 static bool gLive = false;
+static bool gComOn = false;
 
 void ledsApply(const mg::Pins& p) {
   if (gLive) {
     for (int i = 0; i < 3; i++) { ledcDetachPin(gRgbPin[i]); pinMode(gRgbPin[i], INPUT); }
     if (gCoilPin >= 0) { ledcDetachPin(gCoilPin); pinMode(gCoilPin, INPUT); }
-    if (gComPin >= 0) pinMode(gComPin, INPUT);
+    if (gComPin >= 0) { ledcDetachPin(gComPin); pinMode(gComPin, INPUT); }
   }
   gRgbPin[0] = p.r; gRgbPin[1] = p.g; gRgbPin[2] = p.b;
   gCoilPin = p.coil;
@@ -32,13 +35,18 @@ void ledsApply(const mg::Pins& p) {
     ledcAttachPin(gRgbPin[i], i);
     ledcWrite(i, gAnode ? PWM_MAX : 0);       // start dark
   }
-  // The common pin feeds all three legs, so it carries three legs' worth of current: ask for the
-  // strongest drive the pad has. Boards that tie the common to 3V3 (or to ground) leave it at -1.
+  // The common pin feeds all three legs at once, so it carries three legs' worth of current. It
+  // comes up DE-ENERGISED and is raised later by ledsPower(), because switching that much current
+  // on hard during the first milliseconds of boot is a brown-out waiting to happen - and a board
+  // that browns out at boot resets, which is indistinguishable from a bad upload while flashing.
+  // It sits on its own LEDC channel so the rail can be ramped instead of stepped.
   if (gComPin >= 0) {
-    pinMode(gComPin, OUTPUT);
+    ledcSetup(COM_CH, PWM_FREQ, PWM_BITS);
+    ledcAttachPin(gComPin, COM_CH);
+    ledcWrite(COM_CH, gAnode ? 0 : PWM_MAX);        // inactive: no current through any leg
     gpio_set_drive_capability((gpio_num_t)gComPin, GPIO_DRIVE_CAP_3);
-    digitalWrite(gComPin, gAnode ? HIGH : LOW);
   }
+  gComOn = false;
   if (gCoilPin >= 0) {                        // a board without a coil-rim LED just has none
     ledcSetup(3, PWM_FREQ, PWM_BITS);
     ledcAttachPin(gCoilPin, 3);
@@ -65,6 +73,25 @@ static void coilWrite(float b) {
   if (gCoilLow) d = PWM_MAX - d;
   ledcWrite(3, d);
 }
+
+// Bring the common rail up (or down). The ramp is ~200 ms, which is slow enough that the supply
+// never sees a step and fast enough that nobody notices the LED fading in at boot.
+void ledsPower(bool on) {
+  if (gComPin < 0 || !gLive) { gComOn = on; return; }
+  if (on == gComOn) return;
+  if (on) {
+    for (int i = 1; i <= 32; i++) {
+      const int duty = (int)((float)i / 32.f * PWM_MAX + 0.5f);
+      ledcWrite(COM_CH, gAnode ? duty : PWM_MAX - duty);
+      delay(6);
+    }
+  } else {
+    ledcWrite(COM_CH, gAnode ? 0 : PWM_MAX);
+  }
+  gComOn = on;
+}
+
+bool ledsPowered() { return gComOn; }
 
 void ledsDark() {
   rgbWrite(Rgb{0, 0, 0}, 0, 0);

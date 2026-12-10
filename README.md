@@ -25,7 +25,7 @@ here and in Settings › Pins; the D column is the Seeed XIAO ESP32S3 silkscreen
 | Status RGB red | D5 | 6 | Common anode; series resistor per leg |
 | Status RGB green | D3 | 4 | |
 | Status RGB blue | D2 | 3 | Also an ESP32-S3 strapping pin |
-| RGB common anode | D4 | 5 | Driven HIGH. Set it to *not fitted* if the common is wired to 3V3 instead |
+| RGB common anode | D4 | 5 | Comes up de-energised and is ramped high (~200 ms) once boot finishes, so three legs' worth of inrush never lands in early boot. Set it to *not fitted* if the common is wired to 3V3 instead |
 | Battery divider | D0 | 1 | ADC1. 100k/100k 1% from pack + to ground, midpoint here. Fit **100 nF midpoint to ground**: a 50 kΩ source reads several percent low on this ADC otherwise |
 
 Everything else is optional and defaults to *not fitted*: the two 49E hall sensors, the two 10k
@@ -188,7 +188,10 @@ started running. Things that cause it, roughly in order of likelihood:
 3. **A half-written flash.** If the first attempt died after writing the bootloader, the board may
    now boot into something broken that talks over esptool. `make erase` wipes it at 115200, then
    flash again.
-4. **Power.** Plug into the machine directly rather than a hub.
+4. **Power.** Plug into the machine directly rather than a hub. The RGB common rail is the
+   board's own biggest step load; since it now comes up ramped and only after boot finishes, a
+   board that still browns out at startup is telling you something about the supply or the LED
+   series resistors.
 
 `UPLOAD_SPEED` is a plain make variable if you want something between the two, e.g.
 `make flash UPLOAD_SPEED=460800`.
