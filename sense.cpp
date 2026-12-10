@@ -46,8 +46,14 @@ static mg::BiquadState sNotchSt[2];
 static mg::BandPass sBandCoef;
 static mg::BandState sBandSt[2];
 
-static int sGpio[4] = {1, 2, 3, 4};   // hallC, hallP, thC, thF
-static int sChan[4] = {0, 1, 2, 3};
+// Roles, not slots: a board fits whichever of these it has and the scan pattern is built from the
+// ones that are present, so a control board with nothing but a battery divider is as valid as a
+// fully populated one. -1 is "not fitted" throughout.
+enum { ROLE_HALL_C = 0, ROLE_HALL_P, ROLE_TH_C, ROLE_TH_F, ROLE_BAT, ROLE_N };
+static int sGpio[ROLE_N] = {-1, -1, -1, -1, -1};
+static int sChan[ROLE_N] = {-1, -1, -1, -1, -1};
+static int sFitted = 0;                       // how many roles are in the scan
+static inline bool roleOn(int r) { return sChan[r] >= 0; }
 static bool sAdcUp = false;
 static volatile bool sHold = false;
 static volatile bool sRestart = false;
@@ -138,8 +144,13 @@ static volatile bool sSpecReset = false;
 static float sPkHz = 0, sPkAmp = 0, sPkSnr = 0;
 static float sProcHz = 0;                  // nominal/filter rate per hall channel (kept > 0 while configured)
 static float sMeasHz = 0;                  // live measured rate per hall channel (0 when stalled)
-static uint32_t sRate[4] = {0, 0, 0, 0};
+static uint32_t sRate[ROLE_N] = {0, 0, 0, 0, 0};
 static uint32_t sRateT0 = 0;
+
+// battery divider: a slow average published once per thermistor window
+static double sBatSum = 0;
+static uint32_t sBatN = 0;
+static float sBatV = NAN;
 
 // thermistors: window accumulators and a 1 Hz history ring for dT/dt
 static double sThSum[2] = {0, 0};
@@ -226,18 +237,27 @@ static bool adcStart() {
     sLut[i] = esp_adc_cal_raw_to_voltage(raw, &cal) / 1000.f;
   }
   uint32_t mask = 0;
-  for (int i = 0; i < 4; i++) {
-    sChan[i] = sGpio[i] - 1;                 // S3: ADC1_CH0 = GPIO1 ... ADC1_CH9 = GPIO10
-    mask |= 1u << sChan[i];
+  int order[ROLE_N];                          // scan order -> role
+  sFitted = 0;
+  for (int r = 0; r < ROLE_N; r++) {
+    sChan[r] = sGpio[r] >= 1 ? sGpio[r] - 1 : -1;   // S3: ADC1_CH0 = GPIO1 ... ADC1_CH9 = GPIO10
+    if (sChan[r] < 0) continue;
+    mask |= 1u << sChan[r];
+    order[sFitted++] = r;
   }
+  if (!sFitted) { Serial.println("sense: nothing analog is fitted, ADC stays off"); return false; }
   for (uint32_t hz : kAdcTry) {
     // Size each GDMA descriptor near the 4092-byte single-descriptor limit (~12.8 ms per EOF across
     // all rate steps, always a multiple of the 16-byte 4-channel scan) so the 5-descriptor hardware
     // ring spans ~64 ms instead of 16 ms and rides through normal SPI-flash writes without stalling.
-    const uint32_t fullFrame = hz >= 80000 ? 4080 : (hz >= 60000 ? 3072 : (hz >= 40000 ? 2048 : 1024));
-    const uint32_t midFrame = fullFrame > 2048 ? 2048 : fullFrame;
+    const uint32_t scanBytes = 4u * (uint32_t)sFitted;        // one conversion per fitted role
+    uint32_t fullFrame = hz >= 80000 ? 4080 : (hz >= 60000 ? 3072 : (hz >= 40000 ? 2048 : 1024));
+    fullFrame -= fullFrame % scanBytes;                        // whole scans only
+    if (fullFrame < scanBytes) fullFrame = scanBytes;
+    const uint32_t midFrame = fullFrame > 2048 ? (2048 - 2048 % scanBytes) : fullFrame;
     const uint32_t storeTry[3] = {16384, 8192, 4096};
-    const uint32_t frameTry[3] = {fullFrame, midFrame, 1024};
+    const uint32_t lowFrame = 1024 - 1024 % scanBytes;
+    const uint32_t frameTry[3] = {fullFrame, midFrame, lowFrame ? lowFrame : scanBytes};
     esp_err_t err = ESP_ERR_NO_MEM;
     for (int tier = 0; tier < 3 && err != ESP_OK; tier++) {
       adc_digi_init_config_t init = {};
@@ -249,17 +269,17 @@ static bool adcStart() {
     }
     if (err != ESP_OK) continue;
 
-    adc_digi_pattern_config_t pat[4] = {};
-    for (int i = 0; i < 4; i++) {
+    adc_digi_pattern_config_t pat[ROLE_N] = {};
+    for (int i = 0; i < sFitted; i++) {
       pat[i].atten = ADC_ATTEN_DB_11;
-      pat[i].channel = (uint8_t)sChan[i];
+      pat[i].channel = (uint8_t)sChan[order[i]];
       pat[i].unit = 0;
       pat[i].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH;
     }
     adc_digi_configuration_t dig = {};
     dig.conv_limit_en = 0;
     dig.conv_limit_num = 255;
-    dig.pattern_num = 4;
+    dig.pattern_num = (uint32_t)sFitted;
     dig.adc_pattern = pat;
     dig.sample_freq_hz = hz;
     dig.conv_mode = ADC_CONV_SINGLE_UNIT_1;
@@ -268,7 +288,7 @@ static bool adcStart() {
     if (adc_digi_start() != ESP_OK) { adc_digi_deinitialize(); continue; }
     forceSarPowerOn();
     sAdcUp = true;
-    sProcHz = (float)hz / 4.f / (float)kDecim;   // refined by measurement every second
+    sProcHz = (float)hz / (float)sFitted / (float)kDecim;  // refined by measurement every second
     sMeasHz = sProcHz;
     sClk.reset(1e6 / sProcHz);
     recomputeFilters();
@@ -485,6 +505,8 @@ static void publishSnap() {
   s.clip = sClip && (uint32_t)(now - sClipAt) < 200;
   s.fs = sWatch.stalled(now) ? 0.f : sMeasHz;
   s.clk = sClk.locked();
+  s.batV = sBatV;
+  s.batOk = !isnan(sBatV);
   s.tC = sTempF[0]; s.tF = sTempF[1];
   s.dtdtC = sDtdt[0]; s.dtdtF = sDtdt[1];
   s.okC = sThOk[0]; s.okF = sThOk[1];
@@ -497,13 +519,21 @@ static void publishSnap() {
 }
 
 static void thermWindow(uint32_t now) {
+  // battery first: a plain average of the window, or nothing at all when no divider is fitted
+  if (roleOn(ROLE_BAT) && sBatN > 10) sBatV = (float)(sBatSum / sBatN);
+  else if (!roleOn(ROLE_BAT)) sBatV = NAN;
+  sBatSum = 0;
+  sBatN = 0;
+
   for (int t = 0; t < 2; t++) {
-    bool hasSamples = sThN[t] > 10;
+    const bool fitted = roleOn(ROLE_TH_C + t);
+    bool hasSamples = fitted && sThN[t] > 10;
     bool ok = false;
     float f = NAN;
     if (hasSamples) f = thermF(t, (float)(sThSum[t] / sThN[t]), &ok);
     sThSum[t] = 0;
     sThN[t] = 0;
+    if (!fitted) { sTempF[t] = NAN; sThOk[t] = false; sThHistN[t] = 0; sDtdt[t] = 0; continue; }
     sWatch.thermWindow(t, now, hasSamples, ok, f, sTempF[t], sThOk[t]);
     if (!sThOk[t]) {
       sThHistN[t] = 0;
@@ -708,15 +738,20 @@ static void senseTask(void*) {
         if (raw < 0 || raw > 4095) continue;
         int ch = (int)p->type2.channel;
         int slot = -1;
-        for (int k = 0; k < 4; k++) if (sChan[k] == ch) { slot = k; break; }
+        for (int k = 0; k < ROLE_N; k++) if (sChan[k] == ch) { slot = k; break; }
         if (slot < 0) continue;
         validSamples++;
         sRate[slot]++;
         float volts = lutVolts(raw);
 
-        if (slot >= 2) {                                   // thermistor: just accumulate
-          sThSum[slot - 2] += volts;
-          sThN[slot - 2]++;
+        if (slot == ROLE_BAT) {                            // battery divider: slow, just average
+          sBatSum += volts;
+          sBatN++;
+          continue;
+        }
+        if (slot >= ROLE_TH_C) {                           // thermistor: just accumulate
+          sThSum[slot - ROLE_TH_C] += volts;
+          sThN[slot - ROLE_TH_C]++;
           continue;
         }
 
@@ -766,13 +801,19 @@ static void senseTask(void*) {
     if ((uint32_t)(now - sThWinAt) >= 250) { sThWinAt = now; thermWindow(now); }
     if ((uint32_t)(now - sRateT0) >= 1000) {
       float dtMs = (float)(uint32_t)(now - sRateT0);
-      sMeasHz = dtMs > 0.f ? (float)sRate[0] * 1000.f / dtMs / (float)kDecim : 0.f;
-      if (sRate[0] > 0) {
+      // Every role is scanned once per pass, so any fitted one measures the pass rate. Prefer the
+      // hall centre (it is what the filters are tuned against) and fall back to whatever is fitted,
+      // so a board carrying only a battery divider still reports a live rate instead of a stall.
+      int ref = roleOn(ROLE_HALL_C) ? ROLE_HALL_C : -1;
+      if (ref < 0) for (int r = 0; r < ROLE_N; r++) if (roleOn(r)) { ref = r; break; }
+      const uint32_t refCount = ref >= 0 ? sRate[ref] : 0;
+      sMeasHz = dtMs > 0.f ? (float)refCount * 1000.f / dtMs / (float)kDecim : 0.f;
+      if (refCount > 0) {
         sProcHz = sMeasHz;
         recomputeFilters();     // coefficients depend on sProcHz, which just moved
         sLiveDtMs = 1000.f * (float)sLiveK / sProcHz;
       }
-      sRate[0] = sRate[1] = sRate[2] = sRate[3] = 0;
+      for (int r = 0; r < ROLE_N; r++) sRate[r] = 0;
       sRateT0 = now;
     }
     static uint32_t pubAt = 0;
@@ -852,9 +893,10 @@ static void fftTask(void*) {
 }
 
 // ---- public API -------------------------------------------------------------------------------------------------------
-bool senseBegin(int hallC, int hallP, int thC, int thF) {
+bool senseBegin(int hallC, int hallP, int thC, int thF, int bat) {
   static bool once = false;
-  sGpio[0] = hallC; sGpio[1] = hallP; sGpio[2] = thC; sGpio[3] = thF;
+  sGpio[ROLE_HALL_C] = hallC; sGpio[ROLE_HALL_P] = hallP;
+  sGpio[ROLE_TH_C] = thC; sGpio[ROLE_TH_F] = thF; sGpio[ROLE_BAT] = bat;
   if (once) { sRestart = true; return true; }
   once = true;
 

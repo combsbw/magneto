@@ -10,6 +10,7 @@
 #include "../filt.h"
 #include "../ghupdate.h"
 #include "../netprobe.h"
+#include "../batt.h"
 #include "../safety.h"
 #include "../sclock.h"
 #include <cmath>
@@ -175,6 +176,68 @@ static void testSamePlan() {
   CHECK(e.tuneWin == -1);
 }
 
+static void testBatt() {
+  // divider maths: 100k/100k halves the pack, and the ADC's load makes it read low until corrected
+  CHECK(near(mg::battPackV(2.10f, 100.f, 100.f, 0.f), 4.20f, 1e-4));
+  const float loaded = mg::battPackV(2.10f, 100.f, 100.f, 100.f);
+  CHECK(loaded > 4.20f);                       // the correction adds back what the ADC pulled down
+  CHECK(loaded < 4.20f * 1.6f);                // 50k source against 100k: ~1.5x, not unbounded
+  CHECK(near(mg::battPackV(1.50f, 100.f, 100.f, 0.f), 3.00f, 1e-4));
+  CHECK(mg::battPackV(2.0f, 100.f, 0.f, 0.f) == 0.f);        // a nonsense divider reports nothing
+
+  // the curve: ends pinned, monotonic, and genuinely non-linear through the flat middle
+  CHECK(mg::battSocFromOcv(4.30f) == 1.f);
+  CHECK(mg::battSocFromOcv(2.50f) == 0.f);
+  CHECK(near(mg::battSocFromOcv(4.20f), 1.0f, 1e-3));
+  CHECK(near(mg::battSocFromOcv(3.00f), 0.0f, 1e-3));
+  float prev = -1.f;
+  for (float v = 3.0f; v <= 4.2f; v += 0.02f) {
+    const float s2 = mg::battSocFromOcv(v);
+    CHECK(s2 >= prev - 1e-4f);                 // never goes backwards as voltage rises
+    prev = s2;
+  }
+  // 3.7 V is near half charge, which a 3.0-4.2 linear map would call 58%
+  CHECK(mg::battSocFromOcv(3.70f) > 0.40f && mg::battSocFromOcv(3.70f) < 0.56f);
+
+  // load compensation: the same pack under load must not read as flatter than at rest
+  CHECK(mg::battSoc(3.60f, 0.0f, 0.15f) < mg::battSoc(3.60f, 1.0f, 0.15f));
+  CHECK(near(mg::battSoc(3.60f, 0.0f, 0.15f), mg::battSocFromOcv(3.60f), 1e-5));
+
+  // trend: silent until it has seen enough, then projects from the measured slope
+  mg::BattTrend t;
+  CHECK(t.secondsLeft(0.8f, 0.05f, 60000) < 0.f);            // nothing seen yet
+  uint32_t ms = 0;
+  float soc = 1.0f;
+  const float perSec = 1.0f / 3600.f;                        // a flat hour from full to empty
+  for (int i = 0; i < 40; i++) { t.push(ms, soc); ms += 1000; soc -= perSec; }
+  CHECK(t.count() == 40);
+  CHECK(near(t.slopePerSec(), perSec, 1e-6));
+  const float left = t.secondsLeft(soc, 0.f, 10000);
+  CHECK(left > 0.f);
+  CHECK(near(left, soc / perSec, 60.0));                     // ~an hour minus what already elapsed
+  // a floor above the present charge is already reached
+  CHECK(t.secondsLeft(0.10f, 0.20f, 10000) == 0.f);
+  // too short a window is never reported, however clean the data
+  CHECK(t.secondsLeft(soc, 0.f, 10u * 60u * 1000u) < 0.f);
+
+  // a charging pack has no finish line
+  mg::BattTrend up;
+  ms = 0; soc = 0.3f;
+  for (int i = 0; i < 40; i++) { up.push(ms, soc); ms += 1000; soc += perSec; }
+  CHECK(up.slopePerSec() < 0.f);
+  CHECK(up.secondsLeft(soc, 0.f, 10000) < 0.f);
+
+  // samples faster than 1 Hz are dropped rather than skewing the fit
+  mg::BattTrend fast;
+  for (int i = 0; i < 20; i++) fast.push(i * 100, 0.5f);   // 20 calls across 1.9 s
+  CHECK(fast.count() == 2);                                 // only t=0 and t=1000 are kept
+
+  // slope -> average current against the rated capacity
+  CHECK(near(mg::battAmpsFromSlope(perSec, 1100.f), 1.1f, 1e-3));   // full pack in one hour = 1.1 A
+  CHECK(mg::battAmpsFromSlope(0.f, 1100.f) == 0.f);
+  CHECK(mg::battAmpsFromSlope(perSec, 0.f) == 0.f);
+}
+
 static void testConfig() {
   const char* js =
     "{\"pins\":{\"drive\":7,\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":5,\"g\":6,\"b\":8,\"coil\":9,\"anode\":true,\"coilLow\":false},"
@@ -204,8 +267,35 @@ static void testConfig() {
   const char* bad = "{\"pins\":{\"drive\":7,\"hallC\":7,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":5,\"g\":6,\"b\":8,\"coil\":9,\"anode\":false}}";
   CHECK(mg::cfgFromJson(bad, strlen(bad), c, &pinsOk));
   CHECK(!pinsOk);
-  CHECK(c.pins.drive == 7 && c.pins.hallC == 1);
+  CHECK(c.pins.drive == 7 && c.pins.hallC == -1);      // the default board has no sensors fitted
   CHECK(c.pins.anode == false);
+
+  // optional hardware: -1 is "not fitted" and must validate, and must not collide with itself
+  const char* none = "{\"pins\":{\"drive\":7,\"hallC\":-1,\"hallP\":-1,\"thC\":-1,\"thF\":-1,"
+                     "\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"coil\":-1,\"bat\":1}}";
+  CHECK(mg::cfgFromJson(none, strlen(none), c, &pinsOk));
+  CHECK(pinsOk);
+  CHECK(c.pins.com == 5 && c.pins.bat == 1 && c.pins.coil == -1);
+  CHECK(!mg::pinFitted(c.pins.hallC) && mg::pinFitted(c.pins.bat));
+
+  // the battery divider is analog, so it is held to the ADC pins like any other probe
+  const char* badBat = "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":18}}";
+  CHECK(mg::cfgFromJson(badBat, strlen(badBat), c, &pinsOk));
+  CHECK(!pinsOk);
+
+  // ... and it still cannot sit on a pin something else already uses
+  const char* dupBat = "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":7}}";
+  CHECK(mg::cfgFromJson(dupBat, strlen(dupBat), c, &pinsOk));
+  CHECK(!pinsOk);
+
+  // the battery section round-trips and clamps
+  const char* bj = "{\"bat\":{\"on\":true,\"rTop\":100,\"rBot\":100,\"mAh\":1100,\"esr\":0.15,"
+                   "\"adcLoad\":0,\"floor\":0.03,\"warnOn\":true,\"warnMin\":10}}";
+  CHECK(mg::cfgFromJson(bj, strlen(bj), c, &pinsOk));
+  CHECK(c.bat.on && c.bat.mAh == 1100.f && near(c.bat.esr, 0.15, 1e-5));
+  const char* bclamp = "{\"bat\":{\"mAh\":9,\"esr\":99,\"floor\":0.9,\"warnMin\":9999}}";
+  CHECK(mg::cfgFromJson(bclamp, strlen(bclamp), c, &pinsOk));
+  CHECK(c.bat.mAh == 50.f && c.bat.esr == 5.f && c.bat.floorSoc == 0.5f && c.bat.warnMin == 600.f);
 
   // ADC inputs must be GPIO 1-9
   const char* badAdc = "{\"pins\":{\"drive\":5,\"hallC\":21,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":6,\"g\":7,\"b\":8,\"coil\":9}}";
@@ -594,6 +684,7 @@ int main() {
   testWindows();
   testEngine();
   testSamePlan();
+  testBatt();
   testConfig();
   testFilt();
   testBand();

@@ -57,6 +57,7 @@
 #include "webui.h"
 #include "netprobe.h"
 #include "ghupdate.h"
+#include "batt.h"
 #include "safety.h"
 
 #define FW_VERSION "0.3.0"
@@ -108,6 +109,14 @@ static uint32_t cfgDirtyAt = 0;
 static bool drvOn = false;
 static float drvHz = 0, drvPw = 0;
 static SenseSnap snapCache;
+
+// ---- battery ---------------------------------------------------------------------------------
+// Pack voltage and charge come from the divider; the runtime projection comes from the charge this
+// pack has actually been losing, not from the nameplate capacity, so it reflects the duty really
+// being run. Capacity only turns that slope into an amp figure to show. Updated on the 250 ms tick.
+static mg::BattTrend batTrend;
+static float batPackV = NAN, batSoc = NAN, batAmps = 0.f, batSecs = -1.f;
+static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any projection is offered
 static mg::SafetyGate safeGate;          // thermal trips, debounced against one bad window              // refreshed each loop pass for safety checks and the LEDs
 
 // Safari opens spare connections and sends nothing; drop a silent one when another is waiting.
@@ -141,7 +150,7 @@ static void applyFilt() {
 }
 
 static void applySense() {
-  senseBegin(cfg.pins.hallC, cfg.pins.hallP, cfg.pins.thC, cfg.pins.thF);
+  senseBegin(cfg.pins.hallC, cfg.pins.hallP, cfg.pins.thC, cfg.pins.thF, cfg.pins.bat);
   SenseCal cal{cfg.hall.sens5c, cfg.hall.sens5p, cfg.hall.vcc, cfg.hall.ratio,
                cfg.therm.beta, cfg.therm.r0k, cfg.therm.rsk, cfg.therm.top};
   senseSetCal(cal);
@@ -250,6 +259,7 @@ static int stateJson(char* buf, size_t cap) {
     "{\"app\":\"magneto\",\"ver\":\"%s\",\"s\":\"%s\",\"t\":%.2f,\"total\":%.1f,\"stage\":%d,\"nwin\":%d,"
     "\"hz\":%.1f,\"pw\":%.0f,\"duty\":%.5f,\"trip\":%d,\"rev\":%lu,\"ota\":%d,\"up\":%lu,\"net\":\"%s\",\"fail\":%d,"
     "\"rst\":\"%s\",\"bo\":%lu,\"heap\":%lu,\"rssi\":%d,\"ps\":%d,\"fftn\":%d,"
+    "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
     "\"ba0\":%.2f,\"ba1\":%.2f,\"brms\":%.2f,\"ss\":%.1f,\"f\":%.2f,\"fa\":%.2f,\"snr\":%.1f,"
     "\"z0\":%d,\"z1\":%d,\"zb\":%d,\"zf\":%d,\"zq\":%lu,\"clk\":%d,\"clip\":%d,\"fs\":%.0f,"
@@ -260,6 +270,8 @@ static int stateJson(char* buf, size_t cap) {
     (unsigned long)(millis() / 1000), radioSta ? "sta" : "ap", staFailed ? 1 : 0,
     rstName, (unsigned long)boCount, (unsigned long)ESP.getFreeHeap(), radioSta ? (int)WiFi.RSSI() : 0,
     sensePsram() ? 1 : 0, senseFftPoints(),
+    (cfg.bat.on && snapCache.batOk) ? 1 : 0, isnan(batPackV) ? 0.0 : batPackV,
+    isnan(batSoc) ? 0.0 : batSoc, batAmps, batSecs,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
     s.bAvg0, s.bAvg1, s.bRms0, s.statSec, s.pkHz, s.pkAmp, s.pkSnr,
     s.zeroed0 ? 1 : 0, s.zeroed1 ? 1 : 0, (int)s.zBusy, (int)s.zFail, (unsigned long)s.zSeq, s.clk ? 1 : 0,
@@ -1007,6 +1019,23 @@ static void startAp() {
 }
 
 // ---- safety: runs every loop pass -----------------------------------------------------------------------------------
+static void batUpdate(const SenseSnap& s, uint32_t ms) {
+  if (!cfg.bat.on || !s.batOk) {
+    batPackV = NAN; batSoc = NAN; batAmps = 0.f; batSecs = -1.f;
+    batTrend.reset();
+    return;
+  }
+  batPackV = mg::battPackV(s.batV, cfg.bat.rTopK, cfg.bat.rBotK, cfg.bat.adcLoadK);
+  // Only compensate for IR sag while the coil is actually drawing; at rest the pack reads its own
+  // open-circuit voltage and adding anything back would overstate the charge.
+  const float loadA = coilRunning() ? cfg.bat.loadA : 0.f;
+  batSoc = mg::battSoc(batPackV, loadA, cfg.bat.esr);
+  batTrend.push(ms, batSoc);
+  batAmps = mg::battAmpsFromSlope(batTrend.slopePerSec(), cfg.bat.mAh);
+  batSecs = batTrend.secondsLeft(batSoc, cfg.bat.floorSoc, BAT_MIN_SPAN_MS);
+}
+
+
 static void tripTo(mg::TripCode code) {
   coilOff();
   LOCK();
@@ -1099,6 +1128,7 @@ static void safetyAndDrive() {
   uint32_t dtSafe = safeAt ? (uint32_t)(ms - safeAt) : 250;
   safeAt = ms;
   senseCopy(snapCache);
+  batUpdate(snapCache, ms);          // before the early returns below: the gauge runs at idle too
   magWatch(snapCache, ms);
   LOCK();
   bool running = eng.state == mg::ST_RUN;

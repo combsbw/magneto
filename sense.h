@@ -34,6 +34,8 @@ struct SenseSnap {
   bool clip;              // either hall input touched an ADC rail in the last 0.2 s
   float fs;               // measured processed rate per hall channel, Hz
   bool clk;               // the sample clock is locked (fold, trigger and zero gating are live)
+  float batV;              // volts at the battery divider midpoint, NaN when not fitted
+  bool batOk;
   // Thermistors, Fahrenheit. ok = probe answers (not stuck at a rail).
   float tC, tF;
   float dtdtC, dtdtF;     // degF per minute, over a 15-45 s lookback
@@ -58,7 +60,8 @@ struct SenseFilt {
 
 // Claims the four ADC pins and starts the DMA controller plus the two tasks. Call once from setup;
 // call again (same function) after a pin change - it restarts the controller cleanly.
-bool senseBegin(int hallC, int hallP, int thC, int thF);
+// Any of these may be -1 (not fitted); the scan is built from whichever are present.
+bool senseBegin(int hallC, int hallP, int thC, int thF, int bat);
 void senseSetCal(const SenseCal& cal);
 void senseSetFilt(const SenseFilt& filt);
 

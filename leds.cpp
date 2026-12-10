@@ -12,28 +12,38 @@ static const int PWM_BITS = 12;
 static const int PWM_MAX = (1 << PWM_BITS) - 1;
 
 static int8_t gRgbPin[3] = {-1, -1, -1};
-static int8_t gCoilPin = -1;
+static int8_t gCoilPin = -1, gComPin = -1;
 static bool gAnode = true, gCoilLow = false;
 static bool gLive = false;
 
 void ledsApply(const mg::Pins& p) {
   if (gLive) {
     for (int i = 0; i < 3; i++) { ledcDetachPin(gRgbPin[i]); pinMode(gRgbPin[i], INPUT); }
-    ledcDetachPin(gCoilPin);
-    pinMode(gCoilPin, INPUT);
+    if (gCoilPin >= 0) { ledcDetachPin(gCoilPin); pinMode(gCoilPin, INPUT); }
+    if (gComPin >= 0) pinMode(gComPin, INPUT);
   }
   gRgbPin[0] = p.r; gRgbPin[1] = p.g; gRgbPin[2] = p.b;
   gCoilPin = p.coil;
+  gComPin = p.com;
   gAnode = p.anode;
   gCoilLow = p.coilLow;
   for (int i = 0; i < 3; i++) {
     ledcSetup(i, PWM_FREQ, PWM_BITS);
     ledcAttachPin(gRgbPin[i], i);
-    ledcWrite(i, gAnode ? PWM_MAX : 0);
+    ledcWrite(i, gAnode ? PWM_MAX : 0);       // start dark
   }
-  ledcSetup(3, PWM_FREQ, PWM_BITS);
-  ledcAttachPin(gCoilPin, 3);
-  ledcWrite(3, gCoilLow ? PWM_MAX : 0);
+  // The common pin feeds all three legs, so it carries three legs' worth of current: ask for the
+  // strongest drive the pad has. Boards that tie the common to 3V3 (or to ground) leave it at -1.
+  if (gComPin >= 0) {
+    pinMode(gComPin, OUTPUT);
+    gpio_set_drive_capability((gpio_num_t)gComPin, GPIO_DRIVE_CAP_3);
+    digitalWrite(gComPin, gAnode ? HIGH : LOW);
+  }
+  if (gCoilPin >= 0) {                        // a board without a coil-rim LED just has none
+    ledcSetup(3, PWM_FREQ, PWM_BITS);
+    ledcAttachPin(gCoilPin, 3);
+    ledcWrite(3, gCoilLow ? PWM_MAX : 0);
+  }
   gLive = true;
 }
 
@@ -50,7 +60,7 @@ static void rgbWrite(const Rgb& c, float b, float master) {
 }
 
 static void coilWrite(float b) {
-  if (!gLive) return;
+  if (!gLive || gCoilPin < 0) return;
   int d = (int)(powf(clampf(b, 0.f, 1.f), mg::GAMMA_F) * PWM_MAX + 0.5f);
   if (gCoilLow) d = PWM_MAX - d;
   ledcWrite(3, d);

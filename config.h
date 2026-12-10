@@ -20,10 +20,27 @@ struct Pins {
   int8_t drive;         // TC4420 input -> MOSFET gate. HIGH = coil on.
   int8_t hallC, hallP;  // 49E outputs: coil center, coil perimeter (ADC1)
   int8_t thC, thF;      // 10k NTC dividers: coil face, MOSFET (ADC1)
-  int8_t r, g, b;       // status RGB legs (common anode hardwired to 3V3: LOW = lit)
-  int8_t coil;          // coil-rim LED
+  int8_t r, g, b;       // status RGB legs (common anode: LOW = lit)
+  int8_t com;           // RGB common pin, held at the anode rail; -1 when it is hardwired to 3V3
+  int8_t coil;          // coil-rim LED; -1 when the board has none
+  int8_t bat;           // battery divider midpoint (ADC1); -1 when there is no battery sense
   bool anode;           // status RGB is common-anode (inverted PWM)
   bool coilLow;         // coil LED is active low
+};
+
+// A pack read through a resistive divider. rTopK/rBotK are the divider itself, esr the pack's
+// internal resistance (used to undo the sag the coil causes), adcLoadK the ADC input impedance
+// correction (0 once a capacitor at the midpoint makes it unnecessary).
+struct BattCfg {
+  bool on;
+  float rTopK, rBotK;
+  float mAh;            // rated capacity, for turning the measured drain into an amp figure
+  float esr;            // ohms
+  float adcLoadK;
+  float loadA;          // the page's predicted average coil current, for undoing the IR sag
+  float floorSoc;       // the charge the runtime projection counts down to, 0..1
+  bool warnOn;          // warn in the page when the projection runs under warnMin
+  float warnMin;        // minutes
 };
 
 struct Safety {
@@ -78,6 +95,7 @@ struct FiltCfg {
 
 struct Config {
   Pins pins;
+  BattCfg bat;
   Plan plan;
   float maxHz, maxPw;      // slider ceilings; 0 = none. Enforced on tune while the coil is on.
   Safety safe;
@@ -87,12 +105,18 @@ struct Config {
   FiltCfg filt;
 
   void setDefaults() {
-    pins = Pins{7, 1, 2, 3, 4, 5, 6, 8, 9, true, false};
+    // drive, hallC, hallP, thC, thF, r, g, b, com, coil, bat   (-1 = not fitted)
+    // XIAO silkscreen: drive D8, RGB R=D5 G=D3 B=D2 with the common anode held high on D4, and the
+    // battery divider on D0. These are the defaults for a board with no stored settings at all;
+    // a config that predates these fields is handled in cfgFromJson, where "absent" means
+    // "not fitted" so a new field can never collide with a pin an existing board already uses.
+    pins = Pins{7, -1, -1, -1, -1, 6, 4, 3, 5, -1, 1, true, false};
+    bat = BattCfg{true, 100.f, 100.f, 1100.f, 0.15f, 0.f, 0.f, 0.03f, true, 10.f};
     plan.reset();
     plan.n = 1;
     plan.st[0] = Stage{true, 10.f, 100.f, 1200.f, Rgb{80.f, 200.f, 255.f}};
     maxHz = 0; maxPw = 0;
-    safe = Safety{110.f, 140.f, 20.f, 20.f, true, true, true, true, 3000.f, 5.f};
+    safe = Safety{110.f, 140.f, 20.f, 20.f, true, true, false, true, 3000.f, 5.f};
     led = LedCfg{0, Rgb{80.f, 200.f, 255.f}, 80, 0, 70.f, 110.f, 100};
     hall = HallCfg{1.4f, 1.4f, 3.3f, true};
     therm = ThermCfg{3950.f, 10.f, 10.f, false};
@@ -121,6 +145,8 @@ inline void parseColor(const char* s, Rgb* out) {
 
 struct CfgCtx {
   Config* c;
+  bool sawCom, sawBat;      // absent in the document means "this board has not got one"
+
   // Stages arrive sparse ("stages.2.hz"); collected here then packed.
   Stage raw[STAGE_MAX];
   int rFrom, rTo, rN;
@@ -142,9 +168,25 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "r")) c.pins.r = (int8_t)i;
     else if (!strcmp(k, "g")) c.pins.g = (int8_t)i;
     else if (!strcmp(k, "b")) c.pins.b = (int8_t)i;
+    else if (!strcmp(k, "com")) { c.pins.com = (int8_t)i; x->sawCom = true; }
     else if (!strcmp(k, "coil")) c.pins.coil = (int8_t)i;
+    else if (!strcmp(k, "bat")) { c.pins.bat = (int8_t)i; x->sawBat = true; }
     else if (!strcmp(k, "anode")) c.pins.anode = num != 0;
     else if (!strcmp(k, "coilLow")) c.pins.coilLow = num != 0;
+    return;
+  }
+  if (strncmp(path, "bat.", 4) == 0) {
+    const char* k = path + 4;
+    if (!strcmp(k, "on")) c.bat.on = num != 0;
+    else if (!strcmp(k, "rTop")) c.bat.rTopK = clampf(f, 0.f, 10000.f);
+    else if (!strcmp(k, "rBot")) c.bat.rBotK = clampf(f, 0.1f, 10000.f);
+    else if (!strcmp(k, "mAh")) c.bat.mAh = clampf(f, 50.f, 100000.f);
+    else if (!strcmp(k, "esr")) c.bat.esr = clampf(f, 0.f, 5.f);
+    else if (!strcmp(k, "adcLoad")) c.bat.adcLoadK = clampf(f, 0.f, 10000.f);
+    else if (!strcmp(k, "loadA")) c.bat.loadA = clampf(f, 0.f, 50.f);
+    else if (!strcmp(k, "floor")) c.bat.floorSoc = clampf(f, 0.f, 0.5f);
+    else if (!strcmp(k, "warnOn")) c.bat.warnOn = num != 0;
+    else if (!strcmp(k, "warnMin")) c.bat.warnMin = clampf(f, 1.f, 600.f);
     return;
   }
   if (strncmp(path, "run.stages.", 11) == 0) {
@@ -225,18 +267,28 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
 // Every assigned pin, in a fixed order, for the duplicate check.
 inline int cfgPinList(const Pins& p, int8_t* out) {
   out[0] = p.drive; out[1] = p.hallC; out[2] = p.hallP; out[3] = p.thC; out[4] = p.thF;
-  out[5] = p.r; out[6] = p.g; out[7] = p.b; out[8] = p.coil;
-  return 9;
+  out[5] = p.r; out[6] = p.g; out[7] = p.b; out[8] = p.coil; out[9] = p.com; out[10] = p.bat;
+  return 11;
 }
 
+// -1 means "this board does not have one". The sensors, the coil LED, the battery divider and the
+// RGB common (hardwired to 3V3 on some boards) are all optional; only the coil drive and the three
+// RGB legs are required. An unfitted pin claims no GPIO, so it cannot collide with anything.
+inline bool pinFitted(int p) { return p >= 0; }
+
 inline bool pinsValid(const Pins& p) {
-  int8_t v[9];
+  if (!pinAllowed(p.drive) || !pinAllowed(p.r) || !pinAllowed(p.g) || !pinAllowed(p.b)) return false;
+  int8_t v[11];
   int n = cfgPinList(p, v);
   for (int i = 0; i < n; i++) {
+    if (!pinFitted(v[i])) continue;
     if (!pinAllowed(v[i])) return false;
-    for (int j = i + 1; j < n; j++) if (v[i] == v[j]) return false;
+    for (int j = i + 1; j < n; j++) if (pinFitted(v[j]) && v[i] == v[j]) return false;
   }
-  return pinAdc(p.hallC) && pinAdc(p.hallP) && pinAdc(p.thC) && pinAdc(p.thF);
+  // anything analog that IS fitted has to sit on an ADC1 pin
+  const int8_t adcPins[5] = {p.hallC, p.hallP, p.thC, p.thF, p.bat};
+  for (int i = 0; i < 5; i++) if (pinFitted(adcPins[i]) && !pinAdc(adcPins[i])) return false;
+  return true;
 }
 
 // Parse the page's settings JSON. Returns false only for unparseable JSON. Bad pins fall back to the
@@ -246,6 +298,7 @@ inline bool cfgFromJson(const char* s, size_t n, Config& out, bool* pinsOk) {
   CfgCtx x;
   x.c = &out;
   x.rFrom = -1; x.rTo = -1; x.rN = 1;
+  x.sawCom = false; x.sawBat = false;
   for (int i = 0; i < STAGE_MAX; i++) x.raw[i] = Stage{false, 10.f, 100.f, 0.f, Rgb{80.f, 200.f, 255.f}};
   if (!jsonWalk(s, n, cfgLeaf, &x)) return false;
 
@@ -275,6 +328,12 @@ inline bool cfgFromJson(const char* s, size_t n, Config& out, bool* pinsOk) {
     if (out.maxHz > 0 && st.hz > out.maxHz) st.hz = out.maxHz;
     st.pwUs = pwFor(st.hz, st.pwUs, out.maxPw);
   }
+
+  // A document written before these pins existed describes a board without them. Inheriting the
+  // defaults instead would hand that board a pin it never had - and quite possibly one already
+  // spoken for, which would fail validation and reset every pin it DID set.
+  if (!x.sawCom) out.pins.com = -1;
+  if (!x.sawBat) out.pins.bat = -1;
 
   bool ok = pinsValid(out.pins);
   if (!ok) {

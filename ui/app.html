@@ -243,6 +243,21 @@ html[data-th="dark"] .vtrack{box-shadow:inset 0 2px 7px rgba(0,0,0,.55),inset 0 
 .pre .ib{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);
   font-size:13px;cursor:pointer;flex:none}
 
+/* ---- battery ---- */
+.batwrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.batt{position:relative;width:118px;height:52px;border:3px solid var(--ink);border-radius:9px;flex:none;
+  background:var(--card2);box-shadow:inset 0 2px 5px rgba(10,18,32,.18)}
+.batt:after{content:"";position:absolute;right:-9px;top:15px;width:7px;height:22px;border-radius:0 3px 3px 0;background:var(--ink)}
+.batt i{position:absolute;left:3px;top:3px;bottom:3px;border-radius:5px;transition:width .5s,background .5s;
+  background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--good)}
+.batt.warn i{background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--warn)}
+.batt.low i{background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--bad)}
+.batt b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:19px;
+  font-weight:700;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px var(--card)}
+.batt.chg b:after{content:" \26A1"}
+.batnum{display:flex;flex-direction:column;gap:2px;min-width:0}
+.batnum .big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.batnum .sub{font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
 /* ---- charts ---------------------------------------------------------------- */
 .ch{position:relative;width:100%;border-radius:10px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
 .ch canvas{display:block;width:100%;height:100%}
@@ -385,6 +400,20 @@ details.fold>div{padding-bottom:11px}
 </div>
 
 <div>
+  <div class="card hide" id="batCard">
+    <h2>Battery <span class="sp"></span><span class="small mut mono" id="batSrc"></span></h2>
+    <div class="batwrap">
+      <div class="batt" id="batGfx"><i></i><b>--</b></div>
+      <div class="batnum">
+        <span class="big" id="batLeft">--</span>
+        <span class="sub" id="batSub"></span>
+        <span class="sub" id="batRate"></span>
+      </div>
+    </div>
+    <div class="note warn hide mt8" id="batWarn"></div>
+    <div class="ch h160 mt8"><canvas id="chBat"></canvas><div class="cap" id="batCap">charge, last hour</div></div>
+  </div>
+
   <div class="card">
     <h2>Timer</h2>
     <div class="chips" id="timerChips">
@@ -786,6 +815,31 @@ details.fold>div{padding-bottom:11px}
   </div>
 
   <div class="card">
+    <h2>Battery</h2>
+    <div class="row"><div class="lbl">Battery monitoring<span class="small mut">needs a divider on an ADC pin</span></div>
+      <span class="switch"><input type="checkbox" id="b_on"><i></i></span></div>
+    <div class="row"><div class="lbl">Pack capacity<span class="small mut">turns the measured drain into milliamps</span></div>
+      <input class="num" id="b_mAh" type="number" min="50" max="100000" step="50"> <span class="small mut">mAh</span></div>
+    <div class="row"><div class="lbl">Divider, high side</div><input class="num" id="b_rTop" type="number" min="0" step="1"> <span class="small mut">kΩ</span></div>
+    <div class="row"><div class="lbl">Divider, low side<span class="small mut">the pin sits across this one</span></div>
+      <input class="num" id="b_rBot" type="number" min="0.1" step="1"> <span class="small mut">kΩ</span></div>
+    <div class="row"><div class="lbl">ADC load correction<span class="small mut">0 once a 100 nF cap sits at the
+      midpoint; otherwise ~100 for a bare high-impedance divider</span></div>
+      <input class="num" id="b_adcLoad" type="number" min="0" step="10"> <span class="small mut">kΩ</span></div>
+    <div class="row"><div class="lbl">Pack internal resistance<span class="small mut">undoes the sag while the coil pulses</span></div>
+      <input class="num" id="b_esr" type="number" min="0" max="5" step="0.01"> <span class="small mut">Ω</span></div>
+    <div class="row"><div class="lbl">Reserve<span class="small mut">the projection counts down to this</span></div>
+      <input class="num" id="b_floor" type="number" min="0" max="50" step="1"> <span class="small mut">%</span></div>
+    <div class="row"><div class="lbl">Warn below</div>
+      <span class="switch"><input type="checkbox" id="b_warnOn"><i></i></span>
+      <input class="num" id="b_warnMin" type="number" min="1" max="600" step="1"> <span class="small mut">min</span></div>
+    <div class="note small">A 3.7 V cell's resting curve is flat through the middle, so charge comes from a
+      piecewise discharge model rather than a straight line between 3.0 and 4.2 V. The runtime
+      projection is fitted from the charge this pack is actually losing, so it follows the duty you
+      are really running - it stays blank until there is enough history to mean it.</div>
+  </div>
+
+  <div class="card">
     <h2>Pins</h2>
     <div class="pingrid" id="pinGrid"></div>
     <div class="note small">D numbers are the Seeed XIAO ESP32S3 silkscreen; GPIO is what the firmware uses.
@@ -1035,7 +1089,8 @@ function hzFor(hz){const c=cfg.max.hz;let v=clamp(Math.round(hz*10)/10,0,HZ_MAX)
 
 const AWGS=[8,10,12,14,16,18,20,22,24];
 function defCfg(){return{
-  pins:{drive:7,hallC:1,hallP:2,thC:3,thF:4,r:5,g:6,b:8,coil:9,anode:true,coilLow:false},
+  // XIAO silkscreen: drive D8, RGB R=D5 G=D3 B=D2 with the common anode on D4, battery on D0.
+  pins:{drive:7,hallC:-1,hallP:-1,thC:-1,thF:-1,r:6,g:4,b:3,com:5,coil:-1,bat:1,anode:true,coilLow:false},
   run:{stages:[
     {on:true,hz:10,pw:100,sec:1800,col:'#50c8ff',name:''},
     {on:false,hz:20,pw:100,sec:600,col:'#49e0b8',name:''},
@@ -1044,6 +1099,7 @@ function defCfg(){return{
     {on:false,hz:100,pw:20,sec:600,col:'#ff8fa3',name:''}],
     rFrom:-1,rTo:-1,rN:1},
   max:{hz:0,pw:0},
+  bat:{on:true,rTop:100,rBot:100,mAh:1100,esr:0.15,adcLoad:0,loadA:0,floor:0.03,warnOn:true,warnMin:10},
   safe:{coilMax:110,fetMax:140,coilRate:20,fetRate:20,on:true,needReset:true,needProbe:true,
     magAp:true,magUt:3000,magSec:5},
   led:{mode:0,col:'#50c8ff',master:80,dataSrc:0,dataMin:70,dataMax:110,coilBright:100},
@@ -1510,6 +1566,7 @@ function renderState(){
   }
   slidersPaint();          // the ceiling row locks with the run state, and the device echo updates
   if(TAB==='set')magPaint();
+  renderBattery();
   renderMeasure&&renderMeasure();
 }
 function tempTile(tile,v,sub,tF,ok,rate,limF){
@@ -1612,7 +1669,7 @@ async function pollTick(){
             const was=ST;ST=j;
             DEV.fails=0;DEV.net=j.net||'';DEV.fail=!!j.fail;
             clockBase={t:j.t,at:Date.now(),run:j.s==='run',total:j.total};
-            tempRecord(j);
+            tempRecord(j);batRecord(j);
             if(j.rev){
               const act=cfgPullAction({rev:j.rev,up:j.up,have:cfgRev,lastUp,
                                        dirty:cfgDirtyLocal,pushing:cfgPushing>0});
@@ -1663,6 +1720,77 @@ function pollWatchdog(){
   }
 }
 setInterval(()=>{if(clockBase.run)renderState();},500);
+
+/* ================= battery =================
+   The device does the modelling; the page draws it and keeps an hour of charge history so the
+   trajectory is visible rather than implied. A projection is only shown once the device is willing
+   to make one - it withholds until it has watched the pack for long enough to mean it. */
+const BATH=[];                       // {at, soc, v}
+let batHistAt=0;
+function batRecord(s){
+  if(!s||!s.bok)return;
+  const now=Date.now();
+  if(now-batHistAt<5000)return;      // one point per 5 s: an hour fits in 720
+  batHistAt=now;
+  BATH.push({at:now,soc:s.bs,v:s.bv});
+  while(BATH.length>720)BATH.shift();
+}
+function fmtLeft(sec){
+  if(!(sec>0))return '';
+  const h=Math.floor(sec/3600),m=Math.round(sec%3600/60);
+  return h?(h+' h '+String(m).padStart(2,'0')+' m'):(m+' min');
+}
+function renderBattery(){
+  const card=$('#batCard'),s=ST;
+  const on=!!(s&&s.bok&&cfg.bat.on);
+  card.classList.toggle('hide',!on);
+  if(!on)return;
+  const pct=clamp(s.bs*100,0,100);
+  const gfx=$('#batGfx');
+  gfx.querySelector('i').style.width=(clamp(pct,2,100)*0.94)+'%';
+  gfx.querySelector('b').textContent=Math.round(pct)+'%';
+  const charging=s.ba<0||(s.bl<0&&BATH.length>4&&BATH[BATH.length-1].soc>BATH[0].soc+0.01);
+  gfx.classList.toggle('low',pct<15&&!charging);
+  gfx.classList.toggle('warn',pct>=15&&pct<35&&!charging);
+  gfx.classList.toggle('chg',charging);
+  $('#batSrc').textContent=fmt(s.bv,2)+' V';
+  // The projection is the device's, and it stays quiet until it has earned one.
+  if(charging)$('#batLeft').textContent='Charging';
+  else if(s.bl>0)$('#batLeft').textContent=fmtLeft(s.bl)+' left';
+  else $('#batLeft').textContent='\u2014';
+  $('#batSub').textContent=s.bl>0?('to '+Math.round(cfg.bat.floor*100)+'% reserve · '+cfg.bat.mAh+' mAh pack')
+    :(charging?'pack is gaining charge':'learning the discharge rate\u2026');
+  $('#batRate').textContent=s.ba>0?(fmt(s.ba*1000,0)+' mA average draw'):'';
+  const warn=$('#batWarn');
+  const low=cfg.bat.warnOn&&!charging&&s.bl>0&&s.bl<cfg.bat.warnMin*60;
+  warn.classList.toggle('hide',!low);
+  if(low)warn.innerHTML='<b>About '+fmtLeft(s.bl)+' of charge left.</b> A treatment longer than that will not finish on this pack.';
+  // history: charge over the last hour, with the projection continued as a dashed line
+  if(BATH.length>2){
+    const n=BATH.length,ys=BATH.map(p=>p.soc*100);
+    const spanMin=(BATH[n-1].at-BATH[0].at)/60000;
+    // minutes only once there are minutes to show, otherwise the axis reads "-0.15m"
+    const inSec=spanMin<2;
+    const span=inSec?spanMin*60:spanMin;
+    const xu=inSec?'s':'m';
+    const series=[{ys,color:cssVar('--acc'),width:2,fill:true}];
+    if(s.bl>0){                      // where the measured slope is heading, drawn forward
+      const proj=new Array(n).fill(NaN);
+      proj[n-1]=ys[n-1];
+      const blSpan=inSec?s.bl:s.bl/60;             // the projection in whatever unit the axis uses
+      const ahead=Math.min(blSpan,span);           // never project further than we have history
+      const k=(ys[n-1]-cfg.bat.floor*100)/blSpan;
+      for(let i=n-1;i>=0;i--){
+        const back=(BATH[n-1].at-BATH[i].at)/(inSec?1000:60000);
+        if(back<=ahead)proj[i]=ys[n-1]+k*back;     // the same slope, mirrored back for context
+      }
+      series.push({ys:proj,color:cssVar('--mut'),dash:[4,4],width:1.2});
+    }
+    drawChart($('#chBat'),{n,series,x0:-span,x1:0,xu,
+      hlines:[{v:cfg.bat.floor*100,color:cssVar('--bad')}]});
+    $('#batCap').textContent='charge %, last '+fmt(span,span<2?1:0)+(inSec?' s':' min')+' · reserve dashed';
+  }
+}
 
 /* ================= commands ================= */
 /* The state the page is showing, moved before the answer comes back. The device decides, and its
@@ -2181,6 +2309,16 @@ $('#depthSlider').addEventListener('change',()=>touch());
 
 function tileHtml(l,v,u,s){return'<div class="tile"><div class="l">'+l+'</div><div class="v mono">'+v+
   (u?'<small>'+u+'</small>':'')+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>';}
+function batPushLoad(){
+  // The device has no shunt, so the only load figure available is the coil model's own average
+  // current. Push it when it moves enough to matter; it is only used to undo the IR sag.
+  const M=coilModelCached();
+  if(!M||!M.pulse)return;
+  const a=Math.max(0,Math.min(50,M.pulse.avg||0));
+  if(Math.abs(a-(cfg.bat.loadA||0))<0.02)return;
+  cfg.bat.loadA=Math.round(a*100)/100;
+  touch();
+}
 function coilRecalc(){
   if(TAB!=='coil'){MCACHE.key='';return;}
   const C=cfg.coil,M=coilModelCached();
@@ -2207,6 +2345,7 @@ function coilRecalc(){
     tileHtml('Pulse energy',fmt(M.energy*1000,1),'mJ','½LI²')+
     tileHtml('Coil heating',fmt(M.pCoil,2),'W','RMS²·R')+
     tileHtml('Skin depth, tissue',sd>50?'>50':fmt(sd,1),'m','σ≈0.2 S/m · geometry dominates');
+  batPushLoad();
   coilViz();
   // axial curve: |B| on axis vs distance below the face, at the peak current
   const N=90,xs=[],ys=[];
@@ -2947,10 +3086,34 @@ $('#t_rs').addEventListener('change',e=>{cfg.therm.rs=clamp(Number(e.target.valu
 $('#t_top').addEventListener('change',e=>{cfg.therm.top=e.target.checked;touch();});
 $('#h_gap').addEventListener('change',e=>{cfg.coil.gap=clamp(Number(e.target.value)||2,0,20);touch();});
 
+/* ================= settings: battery ================= */
+function fillBatt(){
+  const set=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=v;};
+  $('#b_on').checked=cfg.bat.on;
+  $('#b_warnOn').checked=cfg.bat.warnOn;
+  set('b_mAh',cfg.bat.mAh);set('b_rTop',cfg.bat.rTop);set('b_rBot',cfg.bat.rBot);
+  set('b_adcLoad',cfg.bat.adcLoad);set('b_esr',cfg.bat.esr);
+  set('b_floor',Math.round(cfg.bat.floor*100));set('b_warnMin',cfg.bat.warnMin);
+}
+const BAT_KEYS={b_mAh:['mAh',50,100000],b_rTop:['rTop',0,10000],b_rBot:['rBot',0.1,10000],
+  b_adcLoad:['adcLoad',0,10000],b_esr:['esr',0,5],b_warnMin:['warnMin',1,600]};
+for(const id in BAT_KEYS)$('#'+id).addEventListener('change',e=>{
+  const[k,lo,hi]=BAT_KEYS[id];
+  cfg.bat[k]=clamp(Number(e.target.value)||0,lo,hi);
+  fillBatt();touch();});
+$('#b_floor').addEventListener('change',e=>{
+  cfg.bat.floor=clamp((Number(e.target.value)||0)/100,0,0.5);fillBatt();touch();});
+$('#b_on').addEventListener('change',e=>{cfg.bat.on=e.target.checked;touch();renderBattery();});
+$('#b_warnOn').addEventListener('change',e=>{cfg.bat.warnOn=e.target.checked;touch();});
+
 /* ================= settings: pins ================= */
-const PIN_DEFS=[['drive','Coil drive',false],['hallC','Hall center',true],['hallP','Hall perimeter',true],
-  ['thC','Thermistor coil',true],['thF','Thermistor MOSFET',true],['r','RGB red',false],['g','RGB green',false],
-  ['b','RGB blue',false],['coil','Coil LED',false]];
+/* [key, label, analog?, optional?] - optional pins offer "not fitted", which is how a board says
+   it simply has not got one. Only the coil drive and the three RGB legs are compulsory. */
+const PIN_DEFS=[['drive','Coil drive',false,false],['bat','Battery divider',true,true],
+  ['com','RGB common',false,true],['hallC','Hall center',true,true],['hallP','Hall perimeter',true,true],
+  ['thC','Thermistor coil',true,true],['thF','Thermistor MOSFET',true,true],
+  ['r','RGB red',false,false],['g','RGB green',false,false],['b','RGB blue',false,false],
+  ['coil','Coil LED',false,true]];
 const PIN_ALL=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21],PIN_ADC=[1,2,3,4,5,6,7,8,9,10];
 /* Seeed XIAO ESP32S3 silkscreen -> GPIO, from the arduino-esp32 XIAO_ESP32S3 variant. The board
    prints D numbers, the firmware speaks GPIO, and the two do not line up - so both are shown.
@@ -2968,6 +3131,7 @@ function fillPins(){
   if(!host.childElementCount){
     host.innerHTML=PIN_DEFS.map(d=>'<div><label>'+d[1]+(d[2]?' (ADC)':'')+'</label>'+
       '<select class="txt" data-pin="'+d[0]+'">'+
+      (d[3]?'<option value="-1">not fitted</option>':'')+
       (d[2]?PIN_ADC:PIN_ALL).map(p=>'<option value="'+p+'">'+pinLabel(p)+'</option>').join('')+
       '</select></div>').join('');
     host.addEventListener('change',e=>{
@@ -2981,9 +3145,9 @@ function fillPins(){
   pinCheck();
 }
 function pinCheck(){
-  const v=PIN_DEFS.map(d=>cfg.pins[d[0]]);
+  const v=PIN_DEFS.map(d=>cfg.pins[d[0]]).filter(p=>p>=0);   // unfitted pins claim no GPIO
   const dup=new Set(v).size!==v.length;
-  const adcBad=['hallC','hallP','thC','thF'].some(k=>!PIN_ADC.includes(cfg.pins[k]));
+  const adcBad=['hallC','hallP','thC','thF','bat'].some(k=>cfg.pins[k]>=0&&!PIN_ADC.includes(cfg.pins[k]));
   $('#pinWarn').classList.toggle('show',dup||adcBad);
 }
 $('#p_coilLow').addEventListener('change',e=>{cfg.pins.coilLow=e.target.checked;touch();});
@@ -3245,7 +3409,7 @@ function fillAll(){
   $('#stagesOn').checked=cfg.ui.stagesOn;
   $('#stagesBody').classList.toggle('hide',!cfg.ui.stagesOn);
   $('#stagesOffNote').classList.toggle('hide',cfg.ui.stagesOn);
-  fillCoilInputs();fillSafety();fillLed();fillSensors();fillPins();fillFilt();
+  fillCoilInputs();fillBatt();fillSafety();fillLed();fillSensors();fillPins();fillFilt();
   slidersPaint();renderPlanInfo();renderPresets();
   MCACHE.key='';if(TAB==='coil')coilRecalc();
 }
