@@ -8,7 +8,7 @@
 #include <soc/sens_struct.h>
 #include <string.h>
 
-#include "coil.h"
+#include "edge.h"
 #include "fft.h"
 #include "filt.h"
 #include "sclock.h"
@@ -382,6 +382,9 @@ static void afterZero(uint8_t bits) {
 // ---- per-processed-sample work (runs ~10 kHz, keep it lean) -----------------------------------------------------------
 static inline void statsAndRings(float b0, float b1) {
   sProcIdx++;
+  // The probe has no drive timer, so the pulse train is recovered from the field itself. Feed the
+  // detector the unfiltered centre sample with this sample's own clock time (see edge.h).
+  if (sClkOk) edgeFeed(b0, (int64_t)(sClkOff + (double)sProcIdx * sClkTs));
   // phase of this sample against the pulse train
   bool phOk = sEdgeOk;
   float ph = sPh;

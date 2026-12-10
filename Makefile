@@ -41,7 +41,8 @@ ARDUINO15  := $(if $(DATA_DIR),$(DATA_DIR),$(HOME)/.arduino15)
 ESPOTA     ?= $(firstword $(wildcard $(ARDUINO15)/packages/esp32/hardware/esp32/$(CORE_VER)/tools/espota.py))
 
 .DEFAULT_GOAL := help
-.PHONY: help ports deps ui icons build flash ota ota-http monitor test clean
+.PHONY: help ports deps ui icons build flash ota ota-http monitor test clean \
+        probe-ui probe-build probe-flash probe-monitor shared-check
 
 help:
 	@echo "make ports   list serial ports"
@@ -50,6 +51,9 @@ help:
 	@echo "make flash   build and upload over USB (PORT=$(PORT))"
 	@echo "make ota     upload over Wi-Fi to $(OTA_HOST):$(OTA_PORT)  (Magneto, or the home network if the device joined it)"
 	@echo "also: test, ui, icons, monitor, ota-http, clean"
+	@echo ""
+	@echo "the measurement probe (a second ESP32-S3):"
+	@echo "make probe-build / probe-flash / probe-monitor"
 
 ports:
 	$(CLI) board list
@@ -96,10 +100,38 @@ monitor:
 
 # Host tests: the treatment engine and the settings parser with the PC's compiler, then the page's
 # own slider arithmetic (node) against the same limits - the ceiling and the no-DC guarantee.
-test:
+test: shared-check
 	g++ -std=c++11 -Wall -Wextra -O1 -I. test/host_test.cpp -o test/host_test
 	test/host_test state
 	@if command -v node >/dev/null; then node test/slider_test.js; else echo "node not found: skipped test/slider_test.js"; fi
 
+# ---- the measurement probe -----------------------------------------------------------------
+# A second sketch in probe/. It shares the wire format and the JSON walker with the controller as
+# byte-identical copies rather than a library, because arduino-cli rewrites a sketch into its own
+# build directory and relative includes do not survive that. shared-check keeps them honest.
+PROBE_SHARED := link.h json.h
+
+shared-check:
+	@for f in $(PROBE_SHARED); do \
+	  cmp -s $$f probe/$$f || { echo "probe/$$f has drifted from $$f - copy it across"; exit 1; }; \
+	done
+	@echo "shared files match: $(PROBE_SHARED)"
+
+probe/probeui.h: probe/ui/app.html tools/embed_probe_ui.py
+	python3 tools/embed_probe_ui.py
+
+probe-ui: probe/probeui.h
+
+probe-build: shared-check probe/probeui.h
+	$(CLI) compile --fqbn $(FQBN) --output-dir probe/build probe
+
+probe-flash: probe-build
+	@test -n "$(PORT)" || { echo "No ESP32-S3 port found. Run 'make ports', then 'make probe-flash PORT=<port>'."; exit 1; }
+	$(CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir probe/build probe
+
+probe-monitor:
+	@test -n "$(PORT)" || { echo "No port found. Run 'make ports'."; exit 1; }
+	$(CLI) monitor --port $(PORT) --config baudrate=115200
+
 clean:
-	rm -rf $(BUILD) test/host_test
+	rm -rf $(BUILD) probe/build test/host_test

@@ -1,0 +1,666 @@
+<style>
+/* Magneto - single-source UI. Embedded into firmware (tools/embed_ui.py) and published to GitHub
+   Pages (tools/build_pages.py). Both themes are authored, not derived. */
+:root{
+  --bg:#eef1f5; --bg2:#e4e8ee; --card:#ffffff; --card2:#f6f8fb; --ink:#1b222c; --mut:#5d6878;
+  --line:#dbe1e9; --line2:#ccd4df; --acc:#3f72c4; --acc2:#2f9c86; --warn:#b67817; --bad:#b4342e;
+  --good:#2e8f55; --chipbg:#eaeef4; --thumb:#ffffff; --tile:#f2f5f9; --shadow:0 1px 3px rgba(20,30,50,.08);
+  --accsoft:rgba(63,114,196,.12); --badsoft:rgba(180,52,46,.1); --warnsoft:rgba(182,120,23,.12);
+  /* chart series: B center / B perimeter / B center at depth / B perimeter at depth, then the same four for dB/dt */
+  --s1:#3f72c4; --s2:#2f9c86; --s3:#7b5cc4; --s4:#5f8f2a; --s5:#c07a10; --s6:#b4342e; --s7:#c2508f; --s8:#5e6b7e;
+}
+html[data-th="dark"]{
+  --bg:#0e1116; --bg2:#12161d; --card:#161b23; --card2:#1b2129; --ink:#e7edf5; --mut:#8d99aa;
+  --line:#242c38; --line2:#2e3846; --acc:#6ea8ff; --acc2:#49e0b8; --warn:#e8b45a; --bad:#ff7a6e;
+  --good:#5fd08a; --chipbg:#1d242e; --thumb:#2a3340; --tile:#1a2029; --shadow:0 1px 3px rgba(0,0,0,.35);
+  --accsoft:rgba(110,168,255,.14); --badsoft:rgba(255,122,110,.12); --warnsoft:rgba(232,180,90,.13);
+  --s1:#6ea8ff; --s2:#49e0b8; --s3:#b49cff; --s4:#9ad66b; --s5:#e8b45a; --s6:#ff7a6e; --s7:#f08cc8; --s8:#a9b4c4;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink)}
+body{font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-text-size-adjust:100%;padding-bottom:env(safe-area-inset-bottom)}
+/* iOS: no long-press callouts, no text selection on controls, no double-tap zoom */
+.app{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation;
+  max-width:1120px;margin:0 auto;padding:0 12px 48px}
+input,textarea{-webkit-user-select:text;user-select:text}
+button{font:inherit;color:inherit}
+h1,h2,h3{margin:0;font-weight:650}
+a{color:var(--acc)}
+.mut{color:var(--mut)}
+.small{font-size:12.5px}
+.mono{font-variant-numeric:tabular-nums}
+
+/* ---- header ------------------------------------------------------------ */
+.top{display:flex;align-items:center;gap:10px;padding:14px 2px 10px;position:sticky;top:0;z-index:30;
+  background:linear-gradient(var(--bg) 80%,transparent);padding-top:calc(14px + env(safe-area-inset-top))}
+.mark{width:30px;height:30px;border-radius:9px;background:
+  radial-gradient(circle at 50% 50%, var(--warn) 0 17%, transparent 18% 27%, var(--acc2) 28% 38%, transparent 39% 47%,
+  var(--acc) 48% 58%, transparent 59% 67%, var(--acc) 68% 78%, transparent 79%);background-color:#10151c;flex:none}
+.top h1{font-size:19px;letter-spacing:.2px}
+.top .sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:99px;padding:4px 11px;font-size:12.5px;
+  background:var(--chipbg);color:var(--mut);border:1px solid var(--line);white-space:nowrap}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex:none}
+.pill.ok{color:var(--good)} .pill.ok .dot{background:var(--good)}
+.pill.cx{color:var(--warn)} .pill.cx .dot{background:var(--warn);animation:bl 1s infinite}
+@keyframes bl{50%{opacity:.25}}
+.iconbtn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:var(--card);
+  display:flex;align-items:center;justify-content:center;font-size:16px;cursor:pointer}
+
+/* ---- tabs ---------------------------------------------------------------- */
+.tabs{display:flex;gap:6px;margin:2px 0 14px;background:var(--chipbg);border-radius:12px;padding:4px;
+  border:1px solid var(--line)}
+.tabs button{flex:1;border:0;background:transparent;border-radius:9px;padding:9px 4px;font-size:14px;
+  color:var(--mut);cursor:pointer;font-weight:550}
+.tabs button.on{background:var(--card);color:var(--ink);box-shadow:var(--shadow)}
+.tabpanel{display:none}
+.tabpanel.on{display:block;animation:fin .18s ease}
+@keyframes fin{from{opacity:0;transform:translateY(3px)}to{opacity:1}}
+
+/* ---- cards, grids, tiles ------------------------------------------------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px;
+  box-shadow:var(--shadow)}
+.card>h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.card>h2 .sp{flex:1}
+.cgrid{display:grid;grid-template-columns:1fr;gap:0 12px}
+@media(min-width:880px){.cgrid.two{grid-template-columns:1fr 1fr}.cgrid.treat{grid-template-columns:5fr 4fr}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px}
+.tile{background:var(--tile);border:1px solid var(--line);border-radius:11px;padding:9px 10px;min-width:0}
+.tile .l{font-size:11.5px;color:var(--mut);letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .v{font-size:19px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tile .v small{font-size:12px;font-weight:500;color:var(--mut);margin-left:3px}
+.tile .s{font-size:11px;color:var(--mut);margin-top:1px;font-variant-numeric:tabular-nums}
+.tile.hot .v{color:var(--bad)} .tile.warm .v{color:var(--warn)}
+.tile.sel{outline:2px solid var(--acc);outline-offset:-1px}
+
+/* ---- buttons, chips, segments, switches ---------------------------------- */
+.btn{border:1px solid var(--line2);border-radius:11px;padding:10px 16px;font-size:14.5px;font-weight:600;cursor:pointer;
+  background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0) 45%),var(--card2);
+  box-shadow:0 2px 0 var(--line2),0 3px 6px rgba(10,18,32,.16),inset 0 1px 0 rgba(255,255,255,.25);
+  transition:transform .07s,box-shadow .07s;transform:translateY(0)}
+html[data-th="dark"] .btn{box-shadow:0 2px 0 rgba(0,0,0,.5),0 3px 7px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.07)}
+.btn:active{transform:translateY(2px);box-shadow:0 0 0 var(--line2),0 1px 2px rgba(10,18,32,.18),inset 0 2px 5px rgba(10,18,32,.22)}
+.btn.pri{background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 50%),var(--acc);border-color:var(--acc);color:#fff;
+  box-shadow:0 2px 0 rgba(0,0,0,.28),0 3px 7px rgba(10,18,32,.25),inset 0 1px 0 rgba(255,255,255,.3)}
+.btn.good{background:linear-gradient(180deg,rgba(255,255,255,.22),rgba(255,255,255,0) 50%),var(--good);border-color:var(--good);color:#fff}
+.btn.warn{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 50%),var(--warnsoft);border-color:var(--warn);color:var(--warn)}
+.btn.bad{background:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,0) 50%),var(--badsoft);border-color:var(--bad);color:var(--bad)}
+.btn.pri:active,.btn.good:active{box-shadow:0 0 0 rgba(0,0,0,.3),inset 0 2px 6px rgba(0,0,0,.35)}
+.btn.ghost{background:transparent;box-shadow:none;border-color:var(--line)}
+.btn.ghost:active{transform:translateY(1px)}
+.btn.big{padding:13px 20px;font-size:16px;border-radius:13px}
+.btn:disabled{opacity:.4;cursor:default;transform:none}
+.btn.sm{padding:6px 11px;font-size:12.5px;border-radius:9px;box-shadow:0 1.5px 0 var(--line2),0 2px 4px rgba(10,18,32,.12),inset 0 1px 0 rgba(255,255,255,.2)}
+.btn.sm:active{transform:translateY(1.5px);box-shadow:inset 0 2px 4px rgba(10,18,32,.2)}
+/* Explicit pressed-state class: iOS Safari only honors :active once something on the page has a
+   touchstart listener, so without one every tap looks identical whether it landed or not - there is
+   no way to tell "pressed" from "the app stalled". A delegated pointerdown/up listener (below, in the
+   script) adds this class instead of depending on :active alone. */
+.btn.pressed{transform:translateY(2px);box-shadow:0 0 0 var(--line2),0 1px 2px rgba(10,18,32,.18),inset 0 2px 5px rgba(10,18,32,.22)}
+.btn.pri.pressed,.btn.good.pressed{box-shadow:0 0 0 rgba(0,0,0,.3),inset 0 2px 6px rgba(0,0,0,.35)}
+.btn.ghost.pressed{transform:translateY(1px)}
+.btn.sm.pressed{transform:translateY(1.5px);box-shadow:inset 0 2px 4px rgba(10,18,32,.2)}
+.chip.pressed,.seg button.pressed,.tabs button.pressed,.iconbtn.pressed,.vs .lockb.pressed,
+.vs .step button.pressed,.pre .ib.pressed,.lay .rm.pressed{filter:brightness(.82);transform:translateY(1px)}
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip{border:1px solid var(--line);background:var(--chipbg);color:var(--mut);border-radius:99px;
+  padding:7px 13px;font-size:13px;cursor:pointer;font-weight:550}
+.chip.on{background:var(--accsoft);border-color:var(--acc);color:var(--acc)}
+.seg{display:inline-flex;background:var(--chipbg);border:1px solid var(--line);border-radius:10px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--mut);border-radius:7px;padding:6px 12px;font-size:13px;cursor:pointer;font-weight:550}
+.seg button.on{background:var(--card);color:var(--ink);box-shadow:var(--shadow)}
+.switch{position:relative;width:44px;height:26px;flex:none;cursor:pointer}
+.switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+/* the track is drawn over the input, so it must not swallow the tap - without this every switch on
+   the page looks live and does nothing */
+.switch i{position:absolute;inset:0;border-radius:99px;background:var(--line2);transition:.15s;pointer-events:none}
+.switch i:before{content:"";position:absolute;width:20px;height:20px;border-radius:50%;background:#fff;
+  top:3px;left:3px;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.switch input:checked+i{background:var(--acc)}
+.switch input:disabled{cursor:default}
+.switch input:disabled+i{opacity:.45}
+.switch input:checked+i:before{left:21px}
+.row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row .lbl{flex:1;min-width:0}
+.row .lbl .small{display:block}
+.num{width:84px;border:1px solid var(--line);background:var(--card2);color:var(--ink);border-radius:9px;
+  padding:8px 9px;font-size:14.5px;text-align:right;font-variant-numeric:tabular-nums}
+.num.wide{width:120px}
+.txt{flex:1;border:1px solid var(--line);background:var(--card2);color:var(--ink);border-radius:9px;
+  padding:9px 10px;font-size:14.5px;min-width:0}
+select.txt{appearance:none;-webkit-appearance:none}
+input[type=color]{width:38px;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--card2);padding:2px}
+.note{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:12.5px;
+  color:var(--mut);margin:8px 0}
+.note.warn{background:var(--warnsoft);border-color:var(--warn);color:var(--warn)}
+.note.bad{background:var(--badsoft);border-color:var(--bad);color:var(--bad)}
+.note.ok{border-color:var(--good);color:var(--good);background:transparent}
+
+/* ---- treat hero ---------------------------------------------------------- */
+.hero{text-align:center;padding:6px 0 2px}
+.state{font-size:12.5px;letter-spacing:1.6px;text-transform:uppercase;color:var(--mut);font-weight:650}
+.state.run{color:var(--good)} .state.pause{color:var(--warn)} .state.trip{color:var(--bad)} .state.done{color:var(--acc2)}
+.clock{font-size:52px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1;letter-spacing:1px}
+.clock small{font-size:22px;color:var(--mut);font-weight:600}
+.sub{font-size:13px;color:var(--mut);font-variant-numeric:tabular-nums}
+.stagebar{display:flex;gap:4px;height:16px;border-radius:9px;overflow:hidden;margin:12px 2px 2px}
+.stagebar i{flex:1;background:var(--line2);position:relative;overflow:hidden;border-radius:4px;
+  box-shadow:inset 0 1.5px 4px rgba(10,18,32,.25)}
+.stagebar i b{position:absolute;inset:0;width:0;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%),var(--acc)}
+.stagebar.pulse i b{width:100%!important;animation:sbpulse 2.4s ease-in-out infinite}
+@keyframes sbpulse{0%,100%{opacity:.25}50%{opacity:.95}}
+.ctl{display:flex;gap:9px;justify-content:center;margin:14px 0 4px;flex-wrap:wrap}
+.tripbox{border:1px solid var(--bad);background:var(--badsoft);border-radius:12px;padding:11px 13px;margin:10px 0;
+  color:var(--bad);font-size:13.5px;text-align:left}
+
+/* ---- vertical sliders ---------------------------------------------------- */
+.vsrow{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:6px 0 2px}
+.vs{background:var(--tile);border:1px solid var(--line);border-radius:14px;padding:11px 10px 12px;text-align:center;
+  position:relative}
+.vs .t{font-size:12.5px;color:var(--mut);font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
+.vs .val{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;margin:3px 0 1px}
+.vs .val small{font-size:12px;color:var(--mut);font-weight:500}
+/* the value itself is a text field: tap it and type a number (Enter or leaving the field applies it) */
+.vs .val .valin{width:4.4em;font:inherit;font-variant-numeric:tabular-nums;text-align:center;color:inherit;
+  background:transparent;border:1px dashed var(--line2);border-radius:8px;padding:0 3px;margin:0;
+  -webkit-user-select:text;user-select:text;outline:none}
+.vs .val .valin:focus{background:var(--card2);border:1px solid var(--acc);box-shadow:0 0 0 3px var(--accsoft)}
+.vs .val .valin.bad{border-color:var(--bad);box-shadow:0 0 0 3px var(--badsoft)}
+.vs.locked .val .valin{border-color:transparent}
+.vs .duty{font-size:11px;color:var(--mut);font-variant-numeric:tabular-nums}
+.vtrack{position:relative;height:238px;width:66px;margin:10px auto 8px;border-radius:14px;background:var(--line2);
+  touch-action:none;cursor:pointer;box-shadow:inset 0 2px 6px rgba(10,18,32,.28),inset 0 -1px 0 rgba(255,255,255,.18)}
+html[data-th="dark"] .vtrack{box-shadow:inset 0 2px 7px rgba(0,0,0,.55),inset 0 -1px 0 rgba(255,255,255,.05)}
+.vtrack .fill{position:absolute;left:0;right:0;bottom:0;border-radius:14px;
+  background:linear-gradient(180deg,var(--acc2),var(--acc)),linear-gradient(90deg,rgba(255,255,255,.3),rgba(255,255,255,0) 40%,rgba(0,0,0,.14));
+  background-blend-mode:normal,overlay;
+  box-shadow:inset 2px 0 3px rgba(255,255,255,.25),inset -2px 0 4px rgba(10,18,32,.25),inset 0 2px 2px rgba(255,255,255,.2)}
+.vtrack .tick{position:absolute;left:8px;right:8px;height:0;border-top:1px solid rgba(128,140,160,.4);pointer-events:none}
+.vtrack .tick.maj{left:5px;right:5px;border-top:1.5px solid rgba(128,140,160,.6)}
+/* clear of the thumb, which overhangs the track by 4px on each side */
+.vtrack .tick span{position:absolute;right:-44px;top:-7px;font-size:9.5px;color:var(--mut);width:32px;text-align:left;
+  font-variant-numeric:tabular-nums}
+.vtrack .th{position:absolute;left:-4px;right:-4px;height:30px;border-radius:10px;transform:translateY(50%);
+  background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 55%),var(--thumb);
+  border:1px solid var(--line2);box-shadow:0 3px 7px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.4)}
+.vtrack .th:after{content:"";position:absolute;left:14px;right:14px;top:9px;height:2px;border-radius:2px;
+  background:var(--line2);box-shadow:0 5px 0 var(--line2),0 10px 0 var(--line2)}
+.vtrack .ceil{position:absolute;left:-13px;right:-13px;height:0;border-top:2.5px dashed var(--bad);opacity:.85;pointer-events:none}
+.vtrack .ceil .cv{position:absolute;left:-2px;top:-15px;font-size:10px;color:var(--bad);font-weight:700;
+  font-variant-numeric:tabular-nums;text-shadow:0 0 4px var(--card)}
+.vtrack .ceil .cl{position:absolute;right:-2px;top:-15px;font-size:10px;color:var(--bad);font-weight:700;letter-spacing:.5px}
+.vs.locked .vtrack{opacity:.55;cursor:default}
+.vs .lockb{position:absolute;top:8px;right:8px;width:30px;height:30px;border-radius:9px;border:1px solid var(--line);
+  background:var(--card);cursor:pointer;font-size:14px;line-height:1}
+.vs.locked .lockb{background:var(--warnsoft);border-color:var(--warn)}
+.vs .step{display:flex;gap:6px;justify-content:center}
+.vs .step button{width:40px;height:32px;border-radius:9px;border:1px solid var(--line);background:var(--card);
+  font-size:16px;font-weight:700;cursor:pointer}
+.vs .maxrow{display:flex;gap:5px;align-items:center;justify-content:center;margin-top:8px;font-size:11.5px;color:var(--mut)}
+.vs .maxrow input.num{width:62px;padding:5px 6px;font-size:12px}
+.vs .maxrow.off input.num{opacity:.45}
+.vs .maxrow .switch{width:34px;height:20px}
+.vs .maxrow .switch i:before{width:15px;height:15px;top:2.5px;left:2.5px}
+.vs .maxrow .switch input:checked+i:before{left:16.5px}
+.vs .maxrow.ro{opacity:.5}
+.vs .lim{font-size:10.5px;color:var(--mut);margin-top:5px;min-height:13px;font-variant-numeric:tabular-nums}
+.vs .lim b{color:var(--bad)}
+.warnTxt{color:var(--warn)!important;font-weight:700}
+.drvchk{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums;margin-top:9px}
+.drvchk.bad{color:var(--bad);font-weight:600}
+
+/* ---- stage editor --------------------------------------------------------- */
+.stg{padding:8px 0;border-bottom:1px solid var(--line)}
+.stg:last-of-type{border-bottom:0}
+.stg .stgtop{display:grid;grid-template-columns:30px 1fr 42px;gap:6px;align-items:center}
+.stg .stgtop .nm{border:1px solid var(--line);background:var(--card2);color:var(--ink);border-radius:8px;
+  padding:7px 9px;font-size:13.5px;min-width:0}
+.stg .stgnums{display:grid;grid-template-columns:30px 1fr 1fr 1fr;gap:6px;align-items:center;margin-top:5px}
+.stg .stgnums input{width:100%}
+.stg.offrow input:not(.onbox),.stg.offrow .nm,.stg.offrow input[type=color]{opacity:.35;pointer-events:none}
+.stghead{display:grid;grid-template-columns:30px 1fr 1fr 1fr;gap:6px;font-size:10.5px;color:var(--mut);
+  text-transform:uppercase;letter-spacing:.5px;padding-bottom:2px}
+/* ---- coil layer list ------------------------------------------------------- */
+.lay{display:grid;grid-template-columns:20px 72px 1fr 34px;gap:7px;align-items:center;padding:6px 0;
+  border-bottom:1px solid var(--line)}
+.lay .sw{width:12px;height:12px;border-radius:4px;flex:none}
+.lay .rm{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);background:var(--card2);
+  cursor:pointer;font-size:14px;color:var(--mut)}
+.layhead{display:grid;grid-template-columns:20px 72px 1fr 34px;gap:7px;font-size:10.5px;color:var(--mut);
+  text-transform:uppercase;letter-spacing:.5px;padding-bottom:2px}
+.reprow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:13px}
+.reprow select{width:auto;padding:7px 9px}
+
+/* ---- presets --------------------------------------------------------------- */
+.pre{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.pre:last-child{border-bottom:0}
+.pre .nm{flex:1;min-width:0}
+.pre .nm b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pre .nm span{font-size:12px;color:var(--mut)}
+.pre.cur{background:var(--accsoft);border-radius:10px;padding-left:9px;padding-right:6px}
+.pre .ib{width:32px;height:32px;border-radius:8px;border:1px solid var(--line);background:var(--card);
+  font-size:13px;cursor:pointer;flex:none}
+
+/* ---- battery ---- */
+.batwrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.batt{position:relative;width:118px;height:52px;border:3px solid var(--ink);border-radius:9px;flex:none;
+  background:var(--card2);box-shadow:inset 0 2px 5px rgba(10,18,32,.18)}
+.batt:after{content:"";position:absolute;right:-9px;top:15px;width:7px;height:22px;border-radius:0 3px 3px 0;background:var(--ink)}
+.batt i{position:absolute;left:3px;top:3px;bottom:3px;border-radius:5px;transition:width .5s,background .5s;
+  background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--good)}
+.batt.warn i{background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--warn)}
+.batt.low i{background:linear-gradient(180deg,rgba(255,255,255,.4),rgba(255,255,255,0) 55%),var(--bad)}
+.batt b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:19px;
+  font-weight:700;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px var(--card)}
+.batt.chg b:after{content:" \26A1"}
+.batnum{display:flex;flex-direction:column;gap:2px;min-width:0}
+.batnum .big{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.batnum .sub{font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+/* ---- charts ---------------------------------------------------------------- */
+.ch{position:relative;width:100%;border-radius:10px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
+.ch canvas{display:block;width:100%;height:100%}
+.ch .cap{position:absolute;left:8px;top:6px;font-size:11px;color:var(--mut);pointer-events:none;
+  font-variant-numeric:tabular-nums}
+.ch.h160{height:160px}.ch.h200{height:200px}.ch.h240{height:240px}.ch.h300{height:300px}
+/* realtime chart: series toggles carry their own color swatch, the legend IS the control */
+.lg{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}
+.lg button{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--chipbg);
+  color:var(--mut);border-radius:99px;padding:4px 10px 4px 8px;font-size:12px;cursor:pointer}
+.lg button i{width:14px;height:3px;border-radius:2px;flex:none}
+.lg button i.dash{background:none!important;border-top:2px dashed currentColor;height:0}
+.lg button.on{color:var(--ink);border-color:var(--line2);background:var(--card)}
+.lg button:not(.on) i{opacity:.35}
+.zoom{display:inline-flex;align-items:center;gap:4px}
+.zoom select.txt{flex:none;width:auto;padding:5px 8px;font-size:12.5px}
+.zoom .btn.sm{min-width:30px;padding:5px 8px}
+.chbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0 8px}
+.chbar .sp{flex:1}
+
+/* ---- coil visual + formulas -------------------------------------------------- */
+.coilviz{width:100%;display:block}
+.dim{font-size:10px;fill:var(--mut)}
+math{font-size:17px}
+.formula{padding:9px 6px;border-bottom:1px solid var(--line);overflow-x:auto}
+.formula:last-child{border-bottom:0}
+.formula .fl{font-size:12px;color:var(--mut);margin-bottom:2px}
+details.fold{border:1px solid var(--line);border-radius:11px;background:var(--card2);margin:8px 0;padding:0 12px}
+details.fold summary{padding:11px 0;font-weight:600;font-size:14px;cursor:pointer;list-style:none;display:flex;align-items:center}
+details.fold summary:after{content:"›";margin-left:auto;font-size:18px;color:var(--mut);transform:rotate(90deg);transition:.15s}
+details.fold[open] summary:after{transform:rotate(-90deg)}
+details.fold>div{padding-bottom:11px}
+
+/* ---- misc ---------------------------------------------------------------------- */
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;font-size:13.5px}
+.kv b{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.bar{height:8px;border-radius:5px;background:var(--line2);overflow:hidden;margin:6px 0}
+.bar i{display:block;height:100%;background:var(--acc);border-radius:5px;transition:width .3s}
+.pinwarn{display:none}
+.pinwarn.show{display:block}
+.pingrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.pingrid label{font-size:11.5px;color:var(--mut);display:block;margin-bottom:3px}
+.pingrid select{width:100%}
+.updpct{font-size:13px;color:var(--mut)}
+.hide{display:none!important}
+.flex{display:flex;align-items:center;gap:8px}
+.wrap{flex-wrap:wrap}
+.grow{flex:1;min-width:0}
+.right{text-align:right}
+.center{text-align:center}
+.mt8{margin-top:8px}.mt12{margin-top:12px}.mb8{margin-bottom:8px}
+</style>
+<div class="app">
+<div class="top">
+  <div class="mark"></div>
+  <h1>Probe</h1>
+  <div class="sp"></div>
+  <span class="pill" id="connPill"><span class="dot"></span><span id="connTxt">—</span></span>
+  <button class="iconbtn" id="themeBtn" title="Theme">&#9680;</button>
+</div>
+
+<div class="tabs" id="tabs">
+  <button data-tab="live" class="on">Live</button>
+  <button data-tab="scope">Scope</button>
+  <button data-tab="set">Settings</button>
+</div>
+
+<div class="tabpanel on" id="tab-live">
+  <div class="card">
+    <h2>Field <span class="sp"></span><span class="pill hide" id="clipPill"><span class="dot"></span>clipping</span></h2>
+    <div class="tiles" id="fieldTiles"></div>
+    <div class="chips mt8">
+      <button class="chip" id="zero0">Zero centre</button>
+      <button class="chip" id="zero1">Zero perimeter</button>
+      <button class="chip" id="zeroBoth">Zero both</button>
+      <button class="chip" id="zeroClr">Clear zero</button>
+    </div>
+    <div class="note small mt8" id="zeroNote">Zeroing stores half a second of quiet field - Earth plus the
+      sensor's own offset - as the baseline. Zero with the coil off.</div>
+  </div>
+
+  <div class="card">
+    <h2>Since clear <span class="sp"></span><span class="small mut mono" id="statWin"></span></h2>
+    <div class="tiles" id="statTiles"></div>
+    <div class="chips mt8">
+      <button class="chip" id="clrMax">Clear peaks</button>
+      <button class="chip" id="clrAvg">Clear averages</button>
+      <button class="chip" id="clrAll">Clear all</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
+    <div class="tiles" id="pulseTiles"></div>
+    <div class="note small mt8">The pulse train is recovered from the field itself, not from a timer, so
+      these are the edges that actually happened. The controller's commanded values are shown beside them
+      when it is on the air.</div>
+  </div>
+</div>
+
+<div class="tabpanel" id="tab-scope">
+  <div class="card">
+    <h2>Scope</h2>
+    <div class="chbar">
+      <div class="seg" id="scopeSrc">
+        <button data-ch="0" class="on">B centre</button>
+        <button data-ch="1">B perim</button>
+        <button data-ch="2">dB/dt</button>
+      </div>
+      <div class="sp"></div>
+      <label class="flex small mut">trigger <span class="switch"><input type="checkbox" id="scopeTrig" checked><i></i></span></label>
+    </div>
+    <div class="chips mb8" id="scopeSpan">
+      <button class="chip" data-us="500">500 &#181;s</button>
+      <button class="chip" data-us="5000">5 ms</button>
+      <button class="chip" data-us="50000">50 ms</button>
+      <button class="chip on" data-us="1000000">1 s</button>
+      <button class="chip" data-us="5000000">5 s</button>
+    </div>
+    <div class="ch h240"><canvas id="chScope"></canvas><div class="cap" id="scopeCap"></div></div>
+  </div>
+
+  <div class="card">
+    <h2>Pulse shape</h2>
+    <div class="ch h200"><canvas id="chFold"></canvas><div class="cap" id="foldCap"></div></div>
+  </div>
+
+  <div class="card">
+    <h2>Spectrum</h2>
+    <div class="ch h200"><canvas id="chSpec"></canvas><div class="cap" id="specCap"></div></div>
+  </div>
+</div>
+
+<div class="tabpanel" id="tab-set">
+  <div class="card">
+    <h2>Device</h2>
+    <div id="devBody"></div>
+  </div>
+  <div class="card">
+    <h2>Controller link</h2>
+    <div id="linkBody"></div>
+  </div>
+</div>
+</div>
+<script>
+const CHS=new Map();
+function niceStep(span){const raw=span/5,p=Math.pow(10,Math.floor(Math.log10(raw||1)));
+  for(const m of[1,2,5,10])if(raw<=m*p)return m*p;return 10*p;}
+function cssVar(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim();}
+function drawChart(cv,opt){
+  const dpr=Math.min(devicePixelRatio||1,2),W=cv.clientWidth,H=cv.clientHeight;
+  if(!W||!H)return;
+  if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr;}
+  const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+  const padL=44,padR=8,padT=10,padB=18,iw=W-padL-padR,ih=H-padT-padB;
+  const ink=cssVar('--ink'),mut=cssVar('--mut'),line=cssVar('--line');
+  // y range over every series (and bands)
+  let lo=Infinity,hi=-Infinity;
+  for(const s of opt.series||[]){
+    const ys=s.ys||[];for(let i=0;i<ys.length;i++){const v=ys[i];if(Number.isFinite(v)){if(v<lo)lo=v;if(v>hi)hi=v;}}
+    if(s.ys2)for(const v of s.ys2){if(Number.isFinite(v)){if(v<lo)lo=v;if(v>hi)hi=v;}}
+  }
+  if(opt.hline!==undefined&&Number.isFinite(opt.hline)){if(opt.hline<lo)lo=opt.hline;if(opt.hline>hi)hi=opt.hline;}
+  if(opt.hlines)for(const h of opt.hlines)if(Number.isFinite(h.v)){if(h.v<lo)lo=h.v;if(h.v>hi)hi=h.v;}
+  if(!(hi>lo)){lo=0;hi=1;}
+  if(opt.zero&&lo>0)lo=0;
+  const span=(hi-lo)||1;lo-=span*0.07;hi+=span*0.07;
+  const st=chGet(cv);
+  if(opt.noSmooth||!Number.isFinite(st.y0)||!Number.isFinite(st.y1)){
+    st.y0=lo;st.y1=hi;
+  }else{
+    // Deadband: ordinary sample noise moves lo/hi a little on every single frame, and chasing all of
+    // it is what reads as the axis "breathing" even though nothing about the signal actually changed.
+    // Only retarget once the data has moved more than a small fraction of the current span - a real
+    // change (a new scope span, an amplitude change) still clears that easily and still eases in over
+    // a few redraws, same as before.
+    const band=((st.y1-st.y0)||1)*0.06;
+    if(Math.abs(lo-st.y0)>band||Math.abs(hi-st.y1)>band){
+      st.y0+=(lo-st.y0)*0.25;st.y1+=(hi-st.y1)*0.25;
+    }
+  }
+  const y0=st.y0,y1=st.y1;
+  const X=i=>padL+iw*(opt.n>1?i/(opt.n-1):0);
+  const Y=v=>padT+ih*(1-(v-y0)/(y1-y0||1));
+  // grid + y labels
+  g.font='10px -apple-system,system-ui';g.fillStyle=mut;g.strokeStyle=line;g.lineWidth=1;
+  const stepY=niceStep(y1-y0);
+  for(let v=Math.ceil(y0/stepY)*stepY;v<=y1;v+=stepY){
+    const y=Y(v);g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
+    g.fillText(fmtTick(v),3,y+3);}
+  // x labels
+  if(opt.x0!==undefined&&opt.x1!==undefined){
+    const stepX=niceStep(opt.x1-opt.x0);
+    g.textAlign='center';
+    for(let v=Math.ceil(opt.x0/stepX)*stepX;v<=opt.x1;v+=stepX){
+      const x=padL+iw*((v-opt.x0)/(opt.x1-opt.x0||1));
+      g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.strokeStyle=line;g.stroke();
+      g.fillText(fmtTick(v)+(opt.xu||''),x,H-5);}
+    g.textAlign='left';
+  }
+  // zero line
+  if(y0<0&&y1>0){g.strokeStyle=mut;g.globalAlpha=.5;g.beginPath();g.moveTo(padL,Y(0));g.lineTo(W-padR,Y(0));g.stroke();g.globalAlpha=1;}
+  // threshold lines
+  if(opt.hline!==undefined&&Number.isFinite(opt.hline)){
+    g.strokeStyle=cssVar('--bad');g.setLineDash([5,4]);g.beginPath();g.moveTo(padL,Y(opt.hline));g.lineTo(W-padR,Y(opt.hline));g.stroke();g.setLineDash([]);}
+  if(opt.hlines)for(const h of opt.hlines){
+    if(!Number.isFinite(h.v))continue;
+    g.strokeStyle=h.color||cssVar('--bad');g.setLineDash([5,4]);
+    g.beginPath();g.moveTo(padL,Y(h.v));g.lineTo(W-padR,Y(h.v));g.stroke();g.setLineDash([]);}
+  for(const s of opt.series||[]){
+    const col=s.color||cssVar('--acc');
+    if(s.ys2){                      // band: ys = min, ys2 = max
+      g.fillStyle=col;g.globalAlpha=.35;g.beginPath();
+      for(let i=0;i<opt.n;i++){const y=Y(s.ys[i]);i?g.lineTo(X(i),y):g.moveTo(X(i),y);}
+      for(let i=opt.n-1;i>=0;i--)g.lineTo(X(i),Y(s.ys2[i]));
+      g.closePath();g.fill();g.globalAlpha=1;
+      g.strokeStyle=col;g.lineWidth=1.2;g.beginPath();
+      for(let i=0;i<opt.n;i++){const m=(s.ys[i]+s.ys2[i])/2,y=Y(m);i?g.lineTo(X(i),y):g.moveTo(X(i),y);}
+      g.stroke();
+      if(s.dots){g.fillStyle=col;for(let i=0;i<opt.n;i++){const m=(s.ys[i]+s.ys2[i])/2;
+        if(Number.isFinite(m)){g.beginPath();g.arc(X(i),Y(m),2.2,0,6.2832);g.fill();}}}
+      continue;
+    }
+    g.strokeStyle=col;g.lineWidth=s.width||1.6;
+    if(s.dash)g.setLineDash(s.dash);
+    g.beginPath();
+    let pen=false;
+    for(let i=0;i<opt.n;i++){const v=s.ys[i];
+      if(!Number.isFinite(v)){pen=false;continue;}
+      const x=X(i),y=Y(v);
+      pen?g.lineTo(x,y):g.moveTo(x,y);pen=true;}
+    g.stroke();g.setLineDash([]);
+    if(s.fill){g.lineTo(X(opt.n-1),Y(Math.max(y0,0)));g.lineTo(X(0),Y(Math.max(y0,0)));g.closePath();
+      g.fillStyle=col;g.globalAlpha=.12;g.fill();g.globalAlpha=1;}
+  }
+  // marker: vertical line at fraction fx
+  if(opt.marker!==undefined&&opt.marker>=0&&opt.marker<=1){
+    g.strokeStyle=cssVar('--warn');g.setLineDash([3,3]);
+    const x=padL+iw*opt.marker;g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.stroke();g.setLineDash([]);}
+  g.fillStyle=ink;
+}
+function fmtTick(v){const a=Math.abs(v);
+  if(a>=1e6)return(v/1e6).toFixed(1)+'M';if(a>=10000)return(v/1000).toFixed(0)+'k';
+  if(a>=1000)return(v/1000).toFixed(1)+'k';if(a>=100)return v.toFixed(0);
+  if(a>=1)return(''+Math.round(v*100)/100);if(a===0)return'0';return v.toPrecision(2);}
+function chGet(cv){let c=CHS.get(cv);if(!c){c={y0:NaN,y1:NaN};CHS.set(cv,c);}return c;}
+function tileHtml(l,v,u,s){return'<div class="tile"><div class="l">'+l+'</div><div class="v mono">'+v+
+  (u?'<small>'+u+'</small>':'')+'</div>'+(s?'<div class="s">'+s+'</div>':'')+'</div>';}
+const $=s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s));
+const clamp=(v,a,b)=>v<a?a:(v>b?b:v);
+const fmt=(v,d)=>Number.isFinite(v)?v.toFixed(d===undefined?1:d):'—';
+function fmtUT(ut){const a=Math.abs(ut);if(a>=1e6)return[fmt(ut/1e6,2),'T'];if(a>=1000)return[fmt(ut/1000,a>=10000?1:2),'mT'];return[fmt(ut,a>=100?0:1),'µT'];}
+function fmtHzV(h){return h>=100?fmt(h,0):fmt(h,h>=10?1:2);}
+function fmtUs(us){if(us>=1e6)return fmt(us/1e6,2)+' s';if(us>=1000)return fmt(us/1000,us>=10000?1:2)+' ms';return Math.round(us)+' µs';}
+const debounce=(fn,ms)=>{let t;const f=(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms);};f.cancel=()=>clearTimeout(t);return f;};
+function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+function load(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}}
+
+function applyTheme(t){document.documentElement.dataset.th=t;store('mgp-theme',t);}
+applyTheme(load('mgp-theme',matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));
+$('#themeBtn').onclick=()=>applyTheme(document.documentElement.dataset.th==='dark'?'light':'dark');
+
+let TAB='live';
+$('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  TAB=b.dataset.tab;
+  $$('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  $$('.tabpanel').forEach(p=>p.classList.toggle('on',p.id==='tab-'+TAB));
+});
+
+/* One request at a time, each with its own timeout: the board's web server takes one connection,
+   and a stalled request must never be able to wedge the page. */
+function api(path,opt){
+  opt=Object.assign({},opt||{});
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),opt.timeout||4000);
+  return fetch(path,{method:opt.method||'GET',cache:'no-store',signal:c.signal})
+    .then(r=>{if(!r.ok)throw new Error('http '+r.status);return r.json();})
+    .finally(()=>clearTimeout(t));
+}
+const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
+
+let ST=null,fails=0;
+const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null};
+function connPaint(){
+  const p=$('#connPill');
+  p.classList.toggle('ok',!!ST);
+  $('#connTxt').textContent=ST?('probe v'+ST.ver):'not connected';
+}
+
+function renderLive(){
+  const s=ST;if(!s)return;
+  const b0=fmtUT(s.b0),b1=fmtUT(s.b1);
+  $('#fieldTiles').innerHTML=
+    tileHtml('|B| centre',b0[0],b0[1],s.z0?'zeroed':'not zeroed')+
+    tileHtml('|B| perimeter',b1[0],b1[1],s.z1?'zeroed':'not zeroed')+
+    tileHtml('dB/dt centre',fmt(s.db,Math.abs(s.db)>=100?0:1),'mT/s','')+
+    tileHtml('Measured freq',s.f>0?fmtHzV(s.f):'—','Hz',s.f>0?('SNR '+fmt(s.snr,0)):'no tone')+
+    tileHtml('Sampling',fmt(s.fs/1000,1),'kS/s',s.clk?'clock locked':'clock settling');
+  $('#clipPill').classList.toggle('hide',!s.clip);
+  const m0=fmtUT(s.bm0),m1=fmtUT(s.bm1),a0=fmtUT(s.ba0),r0=fmtUT(s.brms);
+  $('#statTiles').innerHTML=
+    tileHtml('|B| max centre',m0[0],m0[1],'')+
+    tileHtml('|B| max perim',m1[0],m1[1],'')+
+    tileHtml('dB/dt max',fmt(s.dbm,s.dbm>=100?0:1),'mT/s','')+
+    tileHtml('B mean centre',a0[0],a0[1],'')+
+    tileHtml('B RMS centre',r0[0],r0[1],'');
+  $('#statWin').textContent='over '+fmt(s.ss,0)+' s';
+  const run=!!s.erun;
+  $('#edgeSrc').textContent=run?'measured':'no pulses';
+  const t=[];
+  if(run){
+    t.push(tileHtml('Period',fmtUs(s.eper),'',s.eper>0?fmtHzV(1e6/s.eper)+' Hz':''));
+    t.push(tileHtml('On time',fmtUs(s.eon),'',s.eper>0?fmt(s.eon/s.eper*100,s.eon/s.eper>=0.01?2:4)+'% duty':''));
+    t.push(tileHtml('Cycles',String(s.ecyc),'','since reset'));
+  }
+  if(s.lk){
+    t.push(tileHtml('Controller asks',fmtHzV(s.lkhz),'Hz',fmtUs(s.lkpw)+' commanded'));
+    if(run&&s.eper>0&&s.lkhz>0){
+      const err=(1e6/s.eper-s.lkhz)/s.lkhz*100;
+      t.push(tileHtml('Frequency error',fmt(err,2),'%','measured vs commanded'));
+    }
+  }
+  if(!t.length)t.push(tileHtml('Pulse','—','','no field, no controller'));
+  $('#pulseTiles').innerHTML=t.join('');
+}
+
+function scopeDraw(){
+  const r=SCOPE.wave;if(!r||!r.n)return;
+  const col=SCOPE.ch===2?cssVar('--warn'):cssVar('--acc');
+  drawChart($('#chScope'),{n:r.n,series:[{ys:r.mn,ys2:r.mx,color:col}],
+    x0:r.x0/1000,x1:(r.x0+r.dx*r.n)/1000,xu:'ms'});
+  $('#scopeCap').textContent=(SCOPE.ch===2?'dB/dt, mT/s':'|B|, µT')+' · '+fmt(r.fs/1000,1)+' kS/s'+
+    (SCOPE.trig?(r.trig?' · triggered':' · waiting for an edge'):'');
+}
+function foldDraw(){
+  const r=SCOPE.fold,cv=$('#chFold');
+  if(!r||!r.n||!r.per){drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
+    $('#foldCap').textContent='no pulse to fold';return;}
+  drawChart(cv,{n:r.n,series:[{ys:r.c,color:cssVar('--acc'),width:2},{ys:r.p,color:cssVar('--acc2'),dash:[5,4]}],
+    x0:-r.pre,x1:r.win-r.pre,xu:'µs',zero:true});
+  $('#foldCap').textContent='µT around the edge · '+r.cyc+' cycles · centre solid, perimeter dashed';
+}
+function specDraw(){
+  const r=SCOPE.spec;if(!r||!r.n)return;
+  drawChart($('#chSpec'),{n:r.n,series:[{ys:r.a,color:cssVar('--acc2'),fill:true}],
+    x0:0,x1:r.n*r.df,xu:'Hz',zero:true});
+  $('#specCap').textContent='µT per bin · Δf '+fmt(r.df,2)+' Hz';
+}
+
+function renderDev(){
+  const s=ST;
+  $('#devBody').innerHTML=s?(
+    '<div class="kv"><span class="mut">Firmware</span><b>v'+s.ver+'</b></div>'+
+    '<div class="kv"><span class="mut">Network</span><b>'+(s.net==='sta'?'local network':'own AP')+'</b></div>'+
+    '<div class="kv"><span class="mut">Up</span><b>'+Math.floor(s.up/60)+' min</b></div>'+
+    '<div class="kv"><span class="mut">Free heap</span><b>'+Math.round(s.heap/1024)+' kB</b></div>'+
+    '<div class="kv"><span class="mut">Sampling</span><b>'+fmt(s.fs/1000,1)+' kS/s per hall channel</b></div>'
+  ):'<div class="small mut">Connecting…</div>';
+  $('#linkBody').innerHTML=s?(
+    '<div class="kv"><span class="mut">Controller</span><b>'+(s.lk?'on the air':'not heard')+'</b></div>'+
+    (s.lk?('<div class="kv"><span class="mut">Treatment</span><b>'+
+      ['idle','running','paused','finished','stopped'][s.lkstate]+'</b></div>'+
+      '<div class="kv"><span class="mut">Commanded</span><b>'+fmtHzV(s.lkhz)+' Hz · '+fmtUs(s.lkpw)+'</b></div>'):'')+
+    '<div class="note small mt8">The probe reports field and temperature to the controller over ESP-NOW. '+
+    'Both boards have to be on the same Wi-Fi channel for that to reach.</div>'
+  ):'';
+}
+
+const cmd=(c,q)=>apiQuiet('/api/cmd?c='+c+(q||''),{method:'POST'}).then(j=>{if(j)ST=j;renderLive();});
+$('#zero0').onclick=()=>cmd('zero','&ch=0');
+$('#zero1').onclick=()=>cmd('zero','&ch=1');
+$('#zeroBoth').onclick=()=>cmd('zero','&ch=2');
+$('#zeroClr').onclick=()=>cmd('zeroclear','&ch=2');
+$('#clrMax').onclick=()=>cmd('clear','&w=max');
+$('#clrAvg').onclick=()=>cmd('clear','&w=avg');
+$('#clrAll').onclick=()=>cmd('clear','&w=all');
+$('#scopeSrc').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  SCOPE.ch=Number(b.dataset.ch);store('mgp-ch',SCOPE.ch);
+  $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',x===b));CHS.delete($('#chScope'));});
+$('#scopeSpan').addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;
+  SCOPE.us=Number(b.dataset.us);store('mgp-us',SCOPE.us);
+  $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',x===b));CHS.delete($('#chScope'));});
+$('#scopeTrig').addEventListener('change',e=>{SCOPE.trig=e.target.checked;});
+
+let turn=0;
+async function tick(){
+  const j=await apiQuiet('/api/state',{timeout:2500});
+  if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
+  else if(++fails>3)ST=null;
+  connPaint();renderLive();
+  if(TAB==='set')renderDev();
+  if(TAB==='scope'&&ST){
+    const k=(turn++)%3;
+    if(k===0){const r=await apiQuiet('/api/wave?ch='+SCOPE.ch+'&us='+SCOPE.us+'&trig='+(SCOPE.trig?1:0));
+      if(r&&r.n)SCOPE.wave=r;scopeDraw();}
+    else if(k===1){const r=await apiQuiet('/api/fold');SCOPE.fold=r;foldDraw();}
+    else{const r=await apiQuiet('/api/spec');SCOPE.spec=r;specDraw();}
+  }
+  setTimeout(tick,document.hidden?2000:(TAB==='scope'?250:400));
+}
+addEventListener('resize',debounce(()=>{if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}},200));
+document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
+$$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
+$$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));
+tick();
+
+</script>

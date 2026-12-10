@@ -2,4 +2,4 @@ build/
 test/host_test
 *.bak
 certwindow.h
-.env
+.envprobe/build/

@@ -35,14 +35,23 @@ jobs:
           python3 tools/embed_ui.py
           git diff --exit-code -- webui.h
 
-      - name: Compile (esp32:esp32:XIAO_ESP32S3)
+      - name: Compile the controller
         run: make build
+
+      - name: Check the probe's embedded page is current
+        run: |
+          python3 tools/embed_probe_ui.py
+          git diff --exit-code -- probe/probeui.h
+
+      - name: Compile the measurement probe
+        run: make probe-build
 
       - name: Collect binaries
         run: |
           ls -l build
           mkdir -p dist
           cp build/magneto.ino.bin dist/magneto.ota.bin
+          cp probe/build/probe.ino.bin dist/magneto-probe.ota.bin
           # one image for a first USB flash at address 0x0: bootloader + partition table + boot_app0 + app
           pip install --quiet esptool
           BOOT_APP0=$(find ~/.arduino15/packages/esp32/hardware/esp32/2.0.17/tools/partitions -name boot_app0.bin | head -1)

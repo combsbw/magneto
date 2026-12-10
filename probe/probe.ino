@@ -1,0 +1,299 @@
+/*
+ * Magneto probe - the measurement half of the pair, for an ESP32-S3.
+ *
+ *   Board   : esp32:esp32:esp32s3 (arduino-esp32 core 2.0.17), USB CDC On Boot = enabled
+ *   Wi-Fi   : open soft AP "Magneto-probe" -> http://192.168.4.1, or a saved local network
+ *   Link    : ESP-NOW telemetry to the Magneto controller (link.h is the shared wire format)
+ *
+ * This board measures; it drives nothing. The pulse train it folds and triggers on is recovered
+ * from the field itself (edge.h) rather than from a timer, so what it reports is the pulse that
+ * actually happened rather than the one that was commanded.
+ *
+ * Default wiring (all remappable from the page; anything analog must sit on GPIO 1-10, ADC1):
+ *   GPIO 1  49E hall, coil centre        GPIO 2  49E hall, coil perimeter
+ *   GPIO 3  10k NTC, coil face           GPIO 4  10k NTC, MOSFET
+ *
+ * Files: sense.cpp (the 4-channel DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery),
+ * filt.h / fft.h / sclock.h (DSP), link.h (wire format, byte-identical to the controller's copy).
+ */
+#include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+#include <ArduinoOTA.h>
+#include <Preferences.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+
+#include "sense.h"
+#include "edge.h"
+#include "link.h"
+#include "json.h"
+#include "probeui.h"
+
+#define FW_VERSION "0.1.0"
+#define AP_SSID "Magneto-probe"
+#define HOST_NAME "magneto-probe"
+#define AP_CHANNEL 6
+
+static WebServer server(80);
+static DNSServer dns;
+static Preferences prefs;
+static bool radioSta = false;
+static uint32_t txSeq = 0;
+static mg::LinkState rxState;
+static bool rxHave = false;
+static uint32_t rxAtMs = 0;
+
+// pins, stored as the page sends them
+struct ProbePins { int8_t hallC, hallP, thC, thF; };
+static ProbePins pins = {1, 2, 3, 4};
+static String cfgRaw;
+static uint32_t cfgRev = 1;
+
+// ---- ESP-NOW ---------------------------------------------------------------------------------
+static const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+static uint8_t peer[6] = {0};
+static bool paired = false;
+
+static bool peerAdd(const uint8_t mac[6]) {
+  if (esp_now_is_peer_exist(mac)) return true;
+  esp_now_peer_info_t p = {};
+  memcpy(p.peer_addr, mac, 6);
+  p.channel = 0;
+  p.encrypt = false;
+  p.ifidx = (WiFi.getMode() & WIFI_MODE_AP) ? WIFI_IF_AP : WIFI_IF_STA;
+  return esp_now_add_peer(&p) == ESP_OK;
+}
+
+static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
+  if (!mg::linkOk<mg::LinkState>(data, len, mg::LINK_STATE)) return;
+  memcpy(&rxState, data, sizeof rxState);
+  rxHave = true;
+  rxAtMs = millis();
+  if (!paired) {                     // the controller answered: talk to it directly from now on
+    memcpy(peer, mac, 6);
+    paired = true;
+    peerAdd(peer);
+    prefs.putBytes("peer", peer, 6);
+  }
+}
+
+static void linkStart() {
+  size_t n = prefs.getBytesLength("peer");
+  if (n == 6) { prefs.getBytes("peer", peer, 6); paired = memcmp(peer, "\0\0\0\0\0\0", 6) != 0; }
+  if (esp_now_init() != ESP_OK) { Serial.println("link: esp-now did not start"); return; }
+  esp_now_register_recv_cb(onRecv);
+  peerAdd(kBroadcast);
+  if (paired) peerAdd(peer);
+  uint8_t ch = 0; wifi_second_chan_t sec;
+  esp_wifi_get_channel(&ch, &sec);
+  Serial.printf("link: esp-now up on channel %d%s\n", ch, paired ? "" : ", looking for a controller");
+}
+
+// Telemetry says what is real and what is not: an unfitted probe must never look like a reading of
+// zero on the controller's side.
+static void linkSend(const SenseSnap& s) {
+  mg::LinkTelem t = {};
+  t.upMs = millis();
+  uint16_t f = 0;
+  if (s.okC) { t.tCoilF = s.tC; f |= mg::LF_COIL_T; if (fabsf(s.dtdtC) > 0.001f) f |= mg::LF_COIL_R; }
+  if (s.okF) { t.tFetF = s.tF; f |= mg::LF_FET_T;  if (fabsf(s.dtdtF) > 0.001f) f |= mg::LF_FET_R; }
+  t.dtdtCoilF = s.dtdtC;
+  t.dtdtFetF = s.dtdtF;
+  if (s.fs > 1.f) {
+    t.bPeakUt = s.bMax0;
+    t.bAvgUt = s.bAvg0;
+    t.dbdtMax = s.dbMax;
+    f |= mg::LF_FIELD;
+  }
+  if (s.pkHz > 0.f && s.pkSnr > 3.f) { t.hz = s.pkHz; f |= mg::LF_FREQ; }
+  t.flags = f;
+  mg::linkSeal(t, mg::LINK_TELEM, ++txSeq);
+  esp_now_send(paired ? peer : kBroadcast, (const uint8_t*)&t, sizeof t);
+}
+
+// ---- web ---------------------------------------------------------------------------------------
+static void sendJson(int code, const char* body) {
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(code, "application/json", body);
+}
+
+static void handleState() {
+  SenseSnap s;
+  senseCopy(s);
+  CoilEdge e;
+  const bool haveEdge = coilEdge(&e);
+  char buf[900];
+  snprintf(buf, sizeof buf,
+    "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
+    "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
+    "\"ba0\":%.2f,\"ba1\":%.2f,\"brms\":%.2f,\"ss\":%.1f,\"f\":%.2f,\"fa\":%.2f,\"snr\":%.1f,"
+    "\"z0\":%d,\"z1\":%d,\"clip\":%d,\"fs\":%.0f,\"clk\":%d,"
+    "\"tc\":%.1f,\"tf\":%.1f,\"dc\":%.1f,\"dfr\":%.1f,\"okc\":%d,\"okf\":%d,"
+    "\"eon\":%lu,\"eper\":%lu,\"ecyc\":%lu,\"erun\":%d,"
+    "\"lk\":%d,\"lkhz\":%.1f,\"lkpw\":%.0f,\"lkstate\":%d,\"lkel\":%.1f,\"lktot\":%.1f}",
+    FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
+    (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
+    s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
+    s.bAvg0, s.bAvg1, s.bRms0, s.statSec, s.pkHz, s.pkAmp, s.pkSnr,
+    s.zeroed0 ? 1 : 0, s.zeroed1 ? 1 : 0, s.clip ? 1 : 0, s.fs, s.clk ? 1 : 0,
+    isnan(s.tC) ? 0.0 : s.tC, isnan(s.tF) ? 0.0 : s.tF, s.dtdtC, s.dtdtF, s.okC ? 1 : 0, s.okF ? 1 : 0,
+    (unsigned long)(haveEdge ? e.onUs : 0), (unsigned long)(haveEdge ? e.perUs : 0),
+    (unsigned long)(haveEdge ? e.cycles : 0), coilRunning() ? 1 : 0,
+    (rxHave && millis() - rxAtMs < 3000) ? 1 : 0,
+    rxHave ? rxState.hz : 0.f, rxHave ? rxState.pwUs : 0.f,
+    rxHave ? (int)rxState.state : 0, rxHave ? rxState.elapsed : 0.f, rxHave ? rxState.total : 0.f);
+  sendJson(200, buf);
+}
+
+static char* bigBuf(size_t cap) {
+  static char* b = nullptr;
+  static size_t have = 0;
+  if (cap > have) { free(b); b = (char*)malloc(cap); have = b ? cap : 0; }
+  return b;
+}
+
+static void handleWave() {
+  const int ch = server.hasArg("ch") ? server.arg("ch").toInt() : 0;
+  uint32_t us = server.hasArg("us") ? (uint32_t)server.arg("us").toInt() : 1000000;
+  const bool trig = server.hasArg("trig") && server.arg("trig") == "1";
+  static float mn[240], mx[240];
+  float fs = 0, x0 = 0, dx = 0;
+  bool trigOk = false;
+  const int n = senseWave(ch, us, trig, 240, mn, mx, &fs, &x0, &dx, &trigOk);
+  const size_t cap = 160 + (size_t)n * 26;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"fs\":%.0f,\"n\":%d,\"x0\":%.1f,\"dx\":%.3f,\"trig\":%d,\"mn\":[", fs, n, x0, dx, trigOk ? 1 : 0);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", mn[i]);
+  p += snprintf(out + p, cap - p, "],\"mx\":[");
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", mx[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
+static void handleSpec() {
+  static float bins[256];
+  float df = 0;
+  const int n = senseSpec(bins, 256, &df);
+  const size_t cap = 120 + (size_t)n * 13;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"df\":%.4f,\"n\":%d,\"a\":[", df, n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.2f", i ? "," : "", bins[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
+static void handleFold() {
+  const uint32_t win = server.hasArg("us") ? (uint32_t)server.arg("us").toInt() : 0;
+  static float c[240], pp[240];
+  uint32_t per = 0, on = 0, cyc = 0;
+  float w = 0, pre = 0;
+  int filled = 0;
+  const int n = senseFold(win, c, pp, 240, &per, &on, &cyc, &w, &pre, &filled);
+  const size_t cap = 200 + (size_t)n * 26;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"per\":%u,\"on\":%u,\"cyc\":%u,\"win\":%.1f,\"pre\":%.1f,\"fill\":%d,\"n\":%d,\"c\":[",
+                   (unsigned)per, (unsigned)on, (unsigned)cyc, w, pre, filled, n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", c[i]);
+  p += snprintf(out + p, cap - p, "],\"p\":[");
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", pp[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
+static void handleCmd() {
+  const String c = server.arg("c");
+  if (c == "zero") senseZero(server.arg("ch").toInt());
+  else if (c == "zeroclear") senseZeroClear(server.arg("ch").toInt());
+  else if (c == "clear") {
+    const String w = server.arg("w");
+    senseClearStats(w == "max" ? SENSE_CLR_MAX : (w == "avg" ? SENSE_CLR_AVG : SENSE_CLR_ALL));
+  } else if (c == "edgereset") edgeReset();
+  else { sendJson(400, "{\"ok\":false,\"err\":\"cmd\"}"); return; }
+  handleState();
+}
+
+static void handleRoot() {
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html; charset=utf-8", (const char*)PROBEUI_GZ, PROBEUI_GZ_LEN);
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(150);
+  prefs.begin("mag-probe", false);
+
+  senseBegin(pins.hallC, pins.hallP, pins.thC, pins.thF, -1);
+  SenseCal cal{1.4f, 1.4f, 3.3f, true, 3950.f, 10.f, 10.f, false};
+  senseSetCal(cal);
+  SenseFilt filt{0, false, 60, 0, 0.f, 0.f};
+  senseSetFilt(filt);
+
+  WiFi.persistent(false);
+  const String ssid = prefs.getString("wSsid", "");
+  if (ssid.length() && prefs.getString("wMode", "ap") == "sta") {
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(HOST_NAME);
+    WiFi.begin(ssid.c_str(), prefs.getString("wPass", "").c_str());
+    const uint32_t t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) delay(100);
+    radioSta = WiFi.status() == WL_CONNECTED;
+  }
+  if (!radioSta) {
+    WiFi.mode(WIFI_AP);
+    WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
+    WiFi.softAP(AP_SSID, nullptr, AP_CHANNEL, 0, 4);
+    dns.start(53, "*", IPAddress(192, 168, 4, 1));
+  } else if (MDNS.begin(HOST_NAME)) {
+    MDNS.addService("http", "tcp", 80);
+  }
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  linkStart();
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/state", HTTP_GET, handleState);
+  server.on("/api/wave", HTTP_GET, handleWave);
+  server.on("/api/spec", HTTP_GET, handleSpec);
+  server.on("/api/fold", HTTP_GET, handleFold);
+  server.on("/api/cmd", HTTP_POST, handleCmd);
+  server.onNotFound([]() {
+    if (radioSta) { server.send(404, "text/plain", "not found"); return; }
+    server.sendHeader("Location", "http://192.168.4.1/");
+    server.send(302, "text/plain", "");
+  });
+  server.begin();
+
+  ArduinoOTA.setHostname(HOST_NAME);
+  ArduinoOTA.onStart([]() { senseHold(true); });
+  ArduinoOTA.onError([](ota_error_t) { senseHold(false); });
+  ArduinoOTA.begin();
+
+  Serial.printf("Magneto probe %s  %s  free heap %lu\n", FW_VERSION,
+                radioSta ? WiFi.localIP().toString().c_str() : "AP 192.168.4.1",
+                (unsigned long)ESP.getFreeHeap());
+}
+
+void loop() {
+  if (!radioSta) dns.processNextRequest();
+  server.handleClient();
+  ArduinoOTA.handle();
+
+  const uint32_t ms = millis();
+  static uint32_t txAt = 0, idleAt = 0;
+  if ((uint32_t)(ms - idleAt) >= 100) {        // let the edge detector notice the field stopping
+    idleAt = ms;
+    edgeIdle(esp_timer_get_time());
+  }
+  if ((uint32_t)(ms - txAt) >= 250) {          // telemetry at 4 Hz: temperatures are slow news
+    txAt = ms;
+    SenseSnap s;
+    senseCopy(s);
+    linkSend(s);
+  }
+  delay(2);
+}

@@ -134,7 +134,25 @@ push, runs the host tests, checks `webui.h` is current, and refreshes the `lates
 
 ## The measurement probe
 
-A second ESP32-S3 does the measuring and reports over **ESP-NOW** - connectionless, and it keeps
+`probe/` is the second sketch: a self-contained ESP32-S3 that measures and reports over
+**ESP-NOW**. Build and flash it with `make probe-build` / `make probe-flash`; it serves its own
+page the same way the controller does (open AP `Magneto-probe`, or a saved local network at
+`http://magneto-probe.local`).
+
+It has no drive timer, so the pulse train it folds and triggers on is **recovered from the field
+itself** rather than from a commanded value - what it reports is the pulse that actually happened,
+including whatever the driver, the MOSFET and the coil did to it. Detection is a Schmitt trigger on
+the field envelope, so noise around one level cannot produce a burst of false edges. The page shows
+the measured period and on-time beside the controller's commanded ones, and the error between them.
+
+Default probe wiring: 49E hall centre on GPIO 1, perimeter on GPIO 2, 10k NTC coil face on GPIO 3,
+MOSFET on GPIO 4 - all ADC1.
+
+`link.h` and `json.h` exist as byte-identical copies in both sketches rather than as a library,
+because arduino-cli rewrites a sketch into its own build directory and relative includes do not
+survive that. `make shared-check` (which `make test` and CI both run) fails if they drift.
+
+The controller's side of this - connectionless, and it keeps
 working when the network does not, which is why the safety path can lean on it. Frames carry a
 sequence number and a CRC, and the controller tracks freshness: telemetry that has stopped
 arriving is not telemetry saying everything is fine.
