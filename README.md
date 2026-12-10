@@ -146,7 +146,20 @@ the field envelope, so noise around one level cannot produce a burst of false ed
 the measured period and on-time beside the controller's commanded ones, and the error between them.
 
 Default probe wiring: 49E hall centre on GPIO 1, perimeter on GPIO 2, 10k NTC coil face on GPIO 3,
-MOSFET on GPIO 4 - all ADC1.
+MOSFET on GPIO 4 - all ADC1 - and I2C on GPIO 5 (SDA) / 6 (SCL) for an optional **QMC5883P**
+magnetometer at 0x2C.
+
+The magnetometer sits beside the 49E sensors rather than replacing them, because they answer
+different questions. A 49E is single-axis and follows a coil pulse at kilohertz, but it only sees
+the component along its own axis and its zero drifts with its supply. The QMC5883P gives a
+calibrated three-axis vector in real units - the right instrument for "how big is the field here
+and which way does it point", and the wrong one for "what shape is the edge".
+
+Two register facts the page surfaces rather than hides, because both are easy to get backwards:
+the data-rate setting (10/50/100/200 Hz) governs **normal** mode only - **continuous** free-runs
+near 1500 Hz and ignores it - and the overflow flag latches whenever an axis leaves ±30000 LSB,
+which is why the range selector matters. Sensitivity follows the range exactly: 1000 / 2500 /
+3750 / 15000 LSB per gauss for ±30 / 12 / 8 / 2 G.
 
 `link.h` and `json.h` exist as byte-identical copies in both sketches rather than as a library,
 because arduino-cli rewrites a sketch into its own build directory and relative includes do not

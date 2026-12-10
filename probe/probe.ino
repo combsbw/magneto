@@ -12,6 +12,7 @@
  * Default wiring (all remappable from the page; anything analog must sit on GPIO 1-10, ADC1):
  *   GPIO 1  49E hall, coil centre        GPIO 2  49E hall, coil perimeter
  *   GPIO 3  10k NTC, coil face           GPIO 4  10k NTC, MOSFET
+ *   GPIO 5  I2C SDA                      GPIO 6  I2C SCL        (QMC5883P at 0x2C, optional)
  *
  * Files: sense.cpp (the 4-channel DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery),
  * filt.h / fft.h / sclock.h (DSP), link.h (wire format, byte-identical to the controller's copy).
@@ -27,6 +28,7 @@
 
 #include "sense.h"
 #include "edge.h"
+#include "qmc.h"
 #include "link.h"
 #include "json.h"
 #include "probeui.h"
@@ -48,6 +50,7 @@ static uint32_t rxAtMs = 0;
 // pins, stored as the page sends them
 struct ProbePins { int8_t hallC, hallP, thC, thF; };
 static ProbePins pins = {1, 2, 3, 4};
+static QmcCfg qcfg = {true, 5, 6, QMC_CONTINUOUS, QMC_ODR_200, 0, 0, QMC_RNG_8G, 0};
 static String cfgRaw;
 static uint32_t cfgRev = 1;
 
@@ -108,6 +111,12 @@ static void linkSend(const SenseSnap& s) {
     f |= mg::LF_FIELD;
   }
   if (s.pkHz > 0.f && s.pkSnr > 3.f) { t.hz = s.pkHz; f |= mg::LF_FREQ; }
+  // If the hall sensors are not fitted but the magnetometer is, it carries the field instead.
+  if (!(f & mg::LF_FIELD)) {
+    QmcSnap q;
+    qmcCopy(q);
+    if (q.present && q.ok) { t.bPeakUt = q.magMax; t.bAvgUt = q.mag; f |= mg::LF_FIELD; }
+  }
   t.flags = f;
   mg::linkSeal(t, mg::LINK_TELEM, ++txSeq);
   esp_now_send(paired ? peer : kBroadcast, (const uint8_t*)&t, sizeof t);
@@ -124,7 +133,9 @@ static void handleState() {
   senseCopy(s);
   CoilEdge e;
   const bool haveEdge = coilEdge(&e);
-  char buf[900];
+  QmcSnap q;
+  qmcCopy(q);
+  char buf[1100];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -132,7 +143,9 @@ static void handleState() {
     "\"z0\":%d,\"z1\":%d,\"clip\":%d,\"fs\":%.0f,\"clk\":%d,"
     "\"tc\":%.1f,\"tf\":%.1f,\"dc\":%.1f,\"dfr\":%.1f,\"okc\":%d,\"okf\":%d,"
     "\"eon\":%lu,\"eper\":%lu,\"ecyc\":%lu,\"erun\":%d,"
-    "\"lk\":%d,\"lkhz\":%.1f,\"lkpw\":%.0f,\"lkstate\":%d,\"lkel\":%.1f,\"lktot\":%.1f}",
+    "\"lk\":%d,\"lkhz\":%.1f,\"lkpw\":%.0f,\"lkstate\":%d,\"lkel\":%.1f,\"lktot\":%.1f,"
+    "\"qp\":%d,\"qok\":%d,\"qx\":%.2f,\"qy\":%.2f,\"qz\":%.2f,\"qm\":%.2f,\"qmax\":%.2f,"
+    "\"qrate\":%.0f,\"qovf\":%d,\"qz0\":%d,\"qmode\":%d,\"qrng\":%d}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -143,7 +156,9 @@ static void handleState() {
     (unsigned long)(haveEdge ? e.cycles : 0), coilRunning() ? 1 : 0,
     (rxHave && millis() - rxAtMs < 3000) ? 1 : 0,
     rxHave ? rxState.hz : 0.f, rxHave ? rxState.pwUs : 0.f,
-    rxHave ? (int)rxState.state : 0, rxHave ? rxState.elapsed : 0.f, rxHave ? rxState.total : 0.f);
+    rxHave ? (int)rxState.state : 0, rxHave ? rxState.elapsed : 0.f, rxHave ? rxState.total : 0.f,
+    q.present ? 1 : 0, q.ok ? 1 : 0, q.x, q.y, q.z, q.mag, q.magMax,
+    q.rate, q.overflow ? 1 : 0, q.zeroed ? 1 : 0, (int)qcfg.mode, (int)qcfg.rng);
   sendJson(200, buf);
 }
 
@@ -213,6 +228,18 @@ static void handleCmd() {
     const String w = server.arg("w");
     senseClearStats(w == "max" ? SENSE_CLR_MAX : (w == "avg" ? SENSE_CLR_AVG : SENSE_CLR_ALL));
   } else if (c == "edgereset") edgeReset();
+  else if (c == "qzero") qmcZero();
+  else if (c == "qzeroclear") qmcZeroClear();
+  else if (c == "qclearmax") qmcClearMax();
+  else if (c == "qmode") {
+    // Normal is paced by ODR and sips current; continuous free-runs near 1500 Hz. The ODR setting
+    // does nothing in continuous mode, which is worth not hiding from whoever is reading the page.
+    const int m = server.arg("m").toInt();
+    qcfg.mode = (uint8_t)(m == 1 ? QMC_NORMAL : QMC_CONTINUOUS);
+    if (server.hasArg("odr")) qcfg.odr = (uint8_t)constrain(server.arg("odr").toInt(), 0, 3);
+    if (server.hasArg("rng")) qcfg.rng = (uint8_t)constrain(server.arg("rng").toInt(), 0, 3);
+    qmcSetCfg(qcfg);
+  }
   else { sendJson(400, "{\"ok\":false,\"err\":\"cmd\"}"); return; }
   handleState();
 }
@@ -229,6 +256,7 @@ void setup() {
   prefs.begin("mag-probe", false);
 
   senseBegin(pins.hallC, pins.hallP, pins.thC, pins.thF, -1);
+  qmcBegin(qcfg);
   SenseCal cal{1.4f, 1.4f, 3.3f, true, 3950.f, 10.f, 10.f, false};
   senseSetCal(cal);
   SenseFilt filt{0, false, 60, 0, 0.f, 0.f};

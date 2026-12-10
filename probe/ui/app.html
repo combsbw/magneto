@@ -349,6 +349,31 @@ details.fold>div{padding-bottom:11px}
     </div>
   </div>
 
+  <div class="card hide" id="qmcCard">
+    <h2>Magnetometer <span class="sp"></span><span class="small mut mono" id="qmcSrc"></span></h2>
+    <div class="tiles" id="qmcTiles"></div>
+    <div class="chbar mt8">
+      <div class="seg" id="qmcMode">
+        <button data-m="3" class="on">Continuous</button>
+        <button data-m="1">Normal</button>
+      </div>
+      <select class="txt" id="qmcRng" style="max-width:120px">
+        <option value="0">&#177;30 G</option><option value="1">&#177;12 G</option>
+        <option value="2" selected>&#177;8 G</option><option value="3">&#177;2 G</option>
+      </select>
+      <select class="txt hide" id="qmcOdr" style="max-width:110px">
+        <option value="0">10 Hz</option><option value="1">50 Hz</option>
+        <option value="2">100 Hz</option><option value="3" selected>200 Hz</option>
+      </select>
+    </div>
+    <div class="chips mt8">
+      <button class="chip" id="qZero">Zero</button>
+      <button class="chip" id="qZeroClr">Clear zero</button>
+      <button class="chip" id="qClrMax">Clear peak</button>
+    </div>
+    <div class="note small mt8" id="qmcNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -583,6 +608,35 @@ function renderLive(){
   $('#pulseTiles').innerHTML=t.join('');
 }
 
+function renderQmc(){
+  const s=ST,card=$('#qmcCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.qp);
+  if(!s.qp)return;
+  const cont=Number(s.qmode)===3;
+  const m=fmtUT(s.qm),mx=fmtUT(s.qmax);
+  $('#qmcTiles').innerHTML=
+    tileHtml('|B| vector',m[0],m[1],s.qz0?'zeroed':'not zeroed')+
+    tileHtml('Peak',mx[0],mx[1],'since clear')+
+    tileHtml('X',fmt(s.qx,1),'µT','')+
+    tileHtml('Y',fmt(s.qy,1),'µT','')+
+    tileHtml('Z',fmt(s.qz,1),'µT','')+
+    tileHtml('Rate',fmt(s.qrate,0),'/s',cont?'continuous':'normal');
+  $('#qmcSrc').textContent=s.qovf?'OVERFLOW':'';
+  $('#qmcSrc').style.color=s.qovf?'var(--bad)':'';
+  $$('#qmcMode button').forEach(b=>b.classList.toggle('on',Number(b.dataset.m)===Number(s.qmode)));
+  $('#qmcOdr').classList.toggle('hide',cont);
+  if($('#qmcRng')!==document.activeElement)$('#qmcRng').value=String(s.qrng);
+  const note=$('#qmcNote');
+  if(s.qovf)note.innerHTML='<b>An axis went past the usable span.</b> Pick a wider range - the reading '+
+    'is clipped until it stops overflowing.';
+  else note.textContent=cont
+    ?'Continuous free-runs near 1500 Hz and ignores the data-rate setting; it draws the most current. '+
+     'Good for watching a coil, too slow to resolve a pulse edge - the 49E sensors do that.'
+    :'Normal is paced by the data rate below and sips current. Sampling stops between updates, so a '+
+     'pulse shorter than one interval can be missed entirely.';
+}
+
 function scopeDraw(){
   const r=SCOPE.wave;if(!r||!r.n)return;
   const col=SCOPE.ch===2?cssVar('--warn'):cssVar('--acc');
@@ -633,6 +687,15 @@ $('#zeroClr').onclick=()=>cmd('zeroclear','&ch=2');
 $('#clrMax').onclick=()=>cmd('clear','&w=max');
 $('#clrAvg').onclick=()=>cmd('clear','&w=avg');
 $('#clrAll').onclick=()=>cmd('clear','&w=all');
+$('#qZero').onclick=()=>cmd('qzero');
+$('#qZeroClr').onclick=()=>cmd('qzeroclear');
+$('#qClrMax').onclick=()=>cmd('qclearmax');
+const qmcPush=()=>cmd('qmode','&m='+(document.querySelector('#qmcMode button.on')||{dataset:{m:3}}).dataset.m+
+  '&rng='+$('#qmcRng').value+'&odr='+$('#qmcOdr').value);
+$('#qmcMode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  $$('#qmcMode button').forEach(x=>x.classList.toggle('on',x===b));qmcPush();});
+$('#qmcRng').addEventListener('change',qmcPush);
+$('#qmcOdr').addEventListener('change',qmcPush);
 $('#scopeSrc').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
   SCOPE.ch=Number(b.dataset.ch);store('mgp-ch',SCOPE.ch);
   $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',x===b));CHS.delete($('#chScope'));});
@@ -646,7 +709,7 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();
+  connPaint();renderLive();renderQmc();
   if(TAB==='set')renderDev();
   if(TAB==='scope'&&ST){
     const k=(turn++)%3;
