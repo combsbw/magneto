@@ -207,6 +207,46 @@ ck(pwFor(200,10000,0)===4999,'and the drive clamp agrees');
   ck(A({rev:0,up:5,have:3,lastUp:1,dirty:false,pushing:false})==='ignore',
      'no rev in the reply means no decision');
 
+  // 6) The RL pulse solver, and what the TVS clamp actually does
+  console.log('--- the pulse solver: TVS clamp, measured resistance, energy balance ---');
+  eval(grab('solvePulse'));
+  const V=24,L=108e-6,R=0.165;              // the user's coil, roughly
+  const per=100000,pw=100;                  // 10 Hz, 100 us
+  const diode=solvePulse(V,L,R,{v:0.45,r:0,n:1},pw,per);
+  const tvs2=solvePulse(V,L,R,{v:33,r:0.39,n:2},pw,per);
+
+  ck(Math.abs(diode.peak-tvs2.peak)<1e-9,'the clamp cannot change the peak: it acts only after turn-off');
+  ck(tvs2.tauOff<diode.tauOff,'parallel TVS lowers the off-leg time constant');
+  ck(Math.abs(tvs2.didtOff)>Math.abs(diode.didtOff)*10,
+     'a 33 V clamp collapses the field far faster than a 0.45 V diode');
+  ck(tvs2.avg<diode.avg,'faster decay means less charge per cycle');
+  ck(tvs2.vClampPeak>33&&tvs2.vClampPeak<45,
+     'clamp at peak sits above breakdown but under the datasheet Vclamp (got '+tvs2.vClampPeak.toFixed(1)+' V)');
+
+  // more diodes share the current, so each sits closer to its breakdown voltage
+  const tvs1=solvePulse(V,L,R,{v:33,r:0.39,n:1},pw,per);
+  const tvs4=solvePulse(V,L,R,{v:33,r:0.39,n:4},pw,per);
+  ck(tvs4.vClampPeak<tvs2.vClampPeak&&tvs2.vClampPeak<tvs1.vClampPeak,
+     'more diodes in parallel clamp lower');
+  ck(tvs4.tauOff>tvs2.tauOff,'and therefore decay slightly slower');
+
+  // zero dynamic resistance degenerates to a fixed-voltage clamp
+  const flat=solvePulse(V,L,R,{v:33,r:0,n:1},pw,per);
+  ck(Math.abs(flat.rOff-R)<1e-12,'Rdyn = 0 is a plain fixed-voltage clamp');
+  ck(Math.abs(flat.vClampPeak-33)<1e-9,'and it clamps at exactly its breakdown');
+
+  // physical sanity that must hold whatever the clamp is
+  for(const t of [diode,tvs1,tvs2,tvs4]){
+    ck(t.peak>0&&isFinite(t.peak),'peak current is finite and positive');
+    ck(t.avg>=0&&t.avg<=t.peak,'average current lies between zero and the peak');
+    ck(t.rms>=t.avg-1e-9&&t.rms<=t.peak+1e-9,'RMS sits between the average and the peak');
+    ck(t.didtOn>0,'current rises while the coil is driven');
+    ck(t.didtOff<0,'and falls once it is not');
+    ck(t.wave.every(p=>p[1]>=-1e-9),'current never integrates below zero');
+  }
+  // a longer pulse reaches a higher peak, on the same coil
+  ck(solvePulse(V,L,R,{v:33,r:0.39,n:2},200,per).peak>tvs2.peak,'a wider pulse reaches further up the curve');
+
   console.log(fail?fail+' failure(s)':'all slider & poller checks passed');
   process.exit(fail?1:0);
 })();

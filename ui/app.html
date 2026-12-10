@@ -514,8 +514,20 @@ details.fold>div{padding-bottom:11px}
     <div class="row"><div class="lbl">Measured DC resistance<span class="small mut">0 = use the estimate</span></div>
       <input class="num" id="c_rm" type="number" min="0" step="1"> <span class="small mut">mΩ</span></div>
     <div class="row"><div class="lbl">MOSFET R<sub>DS(on)</sub></div><input class="num" id="c_rds" type="number" min="0" step="1"> <span class="small mut">mΩ</span></div>
-    <div class="row"><div class="lbl">Flyback clamp voltage<span class="small mut">2× 1.5KE33CA TVS in parallel
-      ≈ 33 V breakdown</span></div><input class="num" id="c_vf" type="number" min="0.2" max="100" step="0.5"> <span class="small mut">V</span></div>
+    <div class="row"><div class="lbl">TVS breakdown<span class="small mut">per diode; a 1.5KE33CA is 33 V</span></div>
+      <input class="num" id="c_vf" type="number" min="0.2" max="200" step="0.5"> <span class="small mut">V</span></div>
+    <div class="row"><div class="lbl">TVS diodes in parallel</div>
+      <input class="num" id="c_tvsN" type="number" min="1" max="8" step="1"></div>
+    <div class="row"><div class="lbl">TVS dynamic resistance<span class="small mut">per diode: (Vclamp − Vbr) / Ipp.
+      A 1.5KE33CA clamps to 45.7 V at 32.8 A, so ≈ 0.39 Ω</span></div>
+      <input class="num" id="c_tvsR" type="number" min="0" max="10" step="0.01"> <span class="small mut">Ω</span></div>
+    <div class="row"><div class="lbl">TVS peak pulse current<span class="small mut">per diode, from the datasheet;
+      a 1.5KE33CA is 32.8 A</span></div>
+      <input class="num" id="c_tvsIpp" type="number" min="0" max="500" step="0.1"> <span class="small mut">A</span></div>
+    <div class="row"><div class="lbl">Measured total DC resistance<span class="small mut">the whole loop, measured;
+      0 = add up the parts below instead</span></div>
+      <input class="num" id="c_rTot" type="number" min="0" step="1"> <span class="small mut">mΩ</span></div>
+    <div class="note bad hide" id="tvsWarn"></div>
     <div class="note small">Measured L and R carry the model. The geometry estimates below are theoretical
       coil specs - cross-checks, not the source of the field numbers (the hall sensors are). The TVS clamp
       sets the flyback decay: a 33 V clamp collapses the field far faster than a plain diode, which is where
@@ -1131,7 +1143,7 @@ function defCfg(){return{
   therm:{beta:3950,r0:10,rs:10,top:false},
   filt:{mode:0,notch:false,notchHz:60,specAvg:0,hp:0,lp:0},
   coil:{layers:[{t:45,awg:20},{t:22,awg:12}],rin:0.75,ry:0.75,sameW:true,ins:0.3,washer:true,
-    v:24,luh:0,rm:0,rds:10,vf:33,depth:2,gap:2},
+    v:24,luh:0,rm:0,rds:10,vf:33,tvsN:2,tvsR:0.39,tvsIpp:32.8,rTot:0,depth:2,gap:2},
   ui:{stagesOn:false,timerMin:30,lockHz:false,lockPw:false}
 };}
 const LAYER_MAX=6;
@@ -1312,8 +1324,18 @@ function wireLen(turns){let s=0;for(const t of turns)s+=t.len;return s;}
 
 // one drive cycle of the RL loop: ON leg toward V/R, OFF leg = flyback through the diode toward
 // -Vf/R, truncated at the zero crossing. 8 settling cycles, the ninth is recorded.
-function solvePulse(V,L,R,Vf,pwUs,perUs){
-  const tau=L/R,iInf=V/R;
+function solvePulse(V,L,R,tvs,pwUs,perUs){
+  /* One drive cycle of the RL loop.
+     ON: the supply drives current up towards V/R with time constant L/R.
+     OFF: the coil's current has to go somewhere, and it goes through the TVS clamp. N diodes in
+     parallel each carry i/N, so the clamp voltage is Vbr + (i/N)*Rdyn - which means the loop
+     equation stays a plain exponential: L di/dt = -(Vbr + i*(R + Rdyn/N)). That gives the off leg
+     its own, much shorter, time constant, and it is why a TVS collapses the field so much faster
+     than a plain diode: the clamp holds tens of volts across the coil instead of a diode drop.
+     Rdyn = 0 degenerates to a fixed-voltage clamp, which is the plain-diode case. */
+  const n=Math.max(1,tvs.n||1), rDyn=Math.max(0,tvs.r||0), vBr=Math.max(0,tvs.v||0);
+  const rOff=R+rDyn/n;
+  const tauOn=L/R, tauOff=L/rOff, iInf=V/R;
   const on=Math.min(pwUs,perUs)*1e-6, off=Math.max(perUs-pwUs,0)*1e-6;
   let i=0,peak=0,sum=0,sum2=0,didtOn=0,didtOff=0;
   const wave=[];
@@ -1323,21 +1345,21 @@ function solvePulse(V,L,R,Vf,pwUs,perUs){
     let eq=iInf,t=0,steps=80,dt=on/steps;
     if(rec)didtOn=(V-i*R)/L;
     for(let s=0;s<steps;s++){
-      const dec=Math.exp(-dt/tau),one=1-dec;
-      if(rec){sum+=eq*dt+(i-eq)*tau*one;sum2+=eq*eq*dt+2*eq*(i-eq)*tau*one+(i-eq)*(i-eq)*(tau/2)*(1-dec*dec);
+      const dec=Math.exp(-dt/tauOn),one=1-dec;
+      if(rec){sum+=eq*dt+(i-eq)*tauOn*one;sum2+=eq*eq*dt+2*eq*(i-eq)*tauOn*one+(i-eq)*(i-eq)*(tauOn/2)*(1-dec*dec);
         wave.push([t*1e6,i]);}
       i=eq+(i-eq)*dec;t+=dt;
     }
-    if(rec){peak=i;didtOff=-(Vf+i*R)/L;wave.push([on*1e6,i]);}
+    if(rec){peak=i;didtOff=-(vBr+i*rOff)/L;wave.push([on*1e6,i]);}
     // OFF leg: solve the zero crossing so current never integrates below zero
-    eq=-Vf/R;
+    eq=-vBr/rOff;
     let span=off;
-    if(i>0){const t0=-tau*Math.log(-eq/(i-eq));if(t0>0&&t0<span)span=t0;}
+    if(i>0&&eq<0){const t0=-tauOff*Math.log(-eq/(i-eq));if(t0>0&&t0<span)span=t0;}
     steps=80;dt=span>0?span/steps:0;
     let t2=0;
     for(let s=0;s<steps&&dt>0;s++){
-      const dec=Math.exp(-dt/tau),one=1-dec;
-      if(rec){sum+=eq*dt+(i-eq)*tau*one;sum2+=eq*eq*dt+2*eq*(i-eq)*tau*one+(i-eq)*(i-eq)*(tau/2)*(1-dec*dec);
+      const dec=Math.exp(-dt/tauOff),one=1-dec;
+      if(rec){sum+=eq*dt+(i-eq)*tauOff*one;sum2+=eq*eq*dt+2*eq*(i-eq)*tauOff*one+(i-eq)*(i-eq)*(tauOff/2)*(1-dec*dec);
         wave.push([(on+t2)*1e6,Math.max(i,0)]);}
       i=eq+(i-eq)*dec;t2+=dt;
     }
@@ -1345,8 +1367,10 @@ function solvePulse(V,L,R,Vf,pwUs,perUs){
     if(rec&&span<off)wave.push([(on+span)*1e6+1,0],[perUs,0]);
   }
   const per=perUs*1e-6;
-  return{peak,avg:sum/per,rms:Math.sqrt(Math.max(sum2,0)/per),didtOn,didtOff,wave,tau};
+  return{peak,avg:sum/per,rms:Math.sqrt(Math.max(sum2,0)/per),didtOn,didtOff,wave,
+         tau:tauOn,tauOff,rOff,vClampPeak:vBr+peak*rDyn/n};
 }
+
 // pulse width that reaches a target current, from I = iInf (1 - e^(-t/tau)); null when unreachable
 function usForAmps(V,L,R,target){
   const iInf=V/R;if(target>=iInf*0.95)return null;
@@ -1357,9 +1381,13 @@ function coilModel(C,hz,pwUs){
   const turns=buildTurns(C);
   const Lest=coilL(turns),Rest=coilR(turns);
   const L=(C.luh>0?C.luh*1e-6:Lest);
-  const R=Math.max(((C.rm>0?C.rm:Rest*1000)+C.rds)/1000,1e-4);
+  /* Measured values are the authority. A measured TOTAL loop resistance replaces the whole sum -
+     it already contains the coil, the MOSFET and the wiring, which the parts list never quite
+     does. Failing that, a measured coil resistance replaces the geometry estimate, and the FET's
+     Rds(on) is added to it. */
+  const R=Math.max((C.rTot>0?C.rTot:((C.rm>0?C.rm:Rest*1000)+C.rds))/1000,1e-4);
   const per=hz>0.05?Math.max(1e6/hz,4000):1e6;
-  const p=solvePulse(C.v,L,R,C.vf,Math.min(pwUs,per),per);
+  const p=solvePulse(C.v,L,R,{v:C.vf,r:C.tvsR,n:C.tvsN},Math.min(pwUs,per),per);
   const edge=Math.max(Math.abs(p.didtOn),Math.abs(p.didtOff));
   const face=coilBperA(turns,0,0)[0];                        // T per A, axis at the face plane
   const depth=coilBperA(turns,0,-C.depth/100)[0];
@@ -2342,13 +2370,15 @@ function fillCoilInputs(){
   const set=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=v;};
   set('c_rin',C.rin);set('c_ry',C.ry);set('c_ins',C.ins);set('c_v',C.v);set('c_luh',C.luh);set('c_rm',C.rm);
   set('c_rds',C.rds);set('c_vf',C.vf);
+  set('c_tvsN',C.tvsN);set('c_tvsR',C.tvsR);set('c_tvsIpp',C.tvsIpp);set('c_rTot',C.rTot);
   $('#c_sameW').checked=C.sameW;
   $('#c_washer').checked=C.washer;
   $('#ellNote').classList.toggle('hide',C.ry>=C.rin-1e-6);
   $('#depthSlider').value=C.depth;$('#depthVal').textContent=fmt(C.depth,1)+' cm';
 }
 const COIL_KEYS={c_rin:['rin',0.1,20,0.05],c_ry:['ry',0.1,20,0.05],c_ins:['ins',0,2,0.05],
-  c_v:['v',1,60,0.5],c_luh:['luh',0,100000,0.1],c_rm:['rm',0,100000,1],c_rds:['rds',0,1000,1],c_vf:['vf',0.2,100,0.5]};
+  c_v:['v',1,60,0.5],c_luh:['luh',0,100000,0.1],c_rm:['rm',0,100000,1],c_rds:['rds',0,1000,1],
+  c_vf:['vf',0.2,200,0.5],c_tvsN:['tvsN',1,8,1],c_tvsR:['tvsR',0,10,0.01],c_tvsIpp:['tvsIpp',0,500,0.1],c_rTot:['rTot',0,100000,1]};
 for(const id in COIL_KEYS)$('#'+id).addEventListener('change',e=>{
   const[k,lo,hi]=COIL_KEYS[id];
   cfg.coil[k]=clamp(Number(e.target.value)||0,lo,hi);
@@ -2384,7 +2414,10 @@ function coilRecalc(){
   const sd=skinDepth(hz,0.2);
   $('#coilTiles').innerHTML=
     tileHtml('L estimate',fmt(M.Lest*1e6,1),'µH',C.luh>0?'using measured '+fmt(C.luh,1):'from geometry')+
-    tileHtml('R estimate',fmt(M.Rest*1000,0),'mΩ',C.rm>0?'using measured '+fmt(C.rm,0):'coil only')+
+    tileHtml('R estimate',fmt(M.Rest*1000,0),'mΩ',
+      C.rTot>0?('using measured total '+fmt(C.rTot,0)):(C.rm>0?'using measured coil '+fmt(C.rm,0):'coil only, + FET'))+
+    tileHtml('Clamp at peak',fmt(M.pulse.vClampPeak,1),'V',
+      C.tvsN+'× TVS, '+fmt(M.pulse.tauOff*1e6,0)+' µs decay')+
     tileHtml('Wire length',fmt(M.wireM,1),'m','⌀ '+fmt(M.outer*200,1)+
       (C.ry<C.rin-1e-6?' × '+fmt(M.outer*(C.ry/C.rin)*200,1):'')+' cm')+
     tileHtml('Peak current',fmt(M.pulse.peak,M.pulse.peak>=10?1:2),'A','τ '+fmt(M.pulse.tau*1e6,0)+' µs')+
@@ -2401,6 +2434,17 @@ function coilRecalc(){
     tileHtml('Coil heating',fmt(M.pCoil,2),'W','RMS²·R')+
     tileHtml('Skin depth, tissue',sd>50?'>50':fmt(sd,1),'m','σ≈0.2 S/m · geometry dominates');
   batPushLoad();
+  // At turn-off the whole coil current commutates into the clamp, so the TVS has to be able to
+  // take the peak - not the average. Exceeding its rated pulse current is how a TVS fails short,
+  // and a shorted clamp takes the MOSFET with it.
+  const ipp=C.tvsIpp*C.tvsN;
+  const over=C.tvsIpp>0&&M.pulse.peak>ipp;
+  const tvsW=$('#tvsWarn');
+  tvsW.classList.toggle('hide',!over);
+  if(over)tvsW.innerHTML='<b>Predicted peak of '+fmt(M.pulse.peak,1)+' A is past what '+C.tvsN+
+    '× TVS can absorb ('+fmt(ipp,1)+' A).</b> All of it commutates into the clamp at turn-off. '+
+    'Narrow the pulse, add diodes in parallel, or fit a higher-rated part - a TVS driven past its '+
+    'pulse rating fails short, and a shorted clamp takes the MOSFET with it.';
   coilViz();
   // axial curve: |B| on axis vs distance below the face, at the peak current
   const N=90,xs=[],ys=[];
@@ -2753,7 +2797,7 @@ let FOLD_CACHE={key:'',model:null};
 function foldModelWave(M,pw,per,n,x0,dx){
   const key=MCACHE.key+'|'+pw+'|'+per+'|'+n+'|'+x0+'|'+dx;
   if(FOLD_CACHE.key!==key){
-    const p=solvePulse(cfg.coil.v,M.L,M.R,cfg.coil.vf,pw,per);
+    const p=solvePulse(cfg.coil.v,M.L,M.R,{v:cfg.coil.vf,r:cfg.coil.tvsR,n:cfg.coil.tvsN},pw,per);
     const model=new Array(n).fill(0);
     for(let i=0;i<n;i++){
       let t=x0+(i+0.5)*dx;
