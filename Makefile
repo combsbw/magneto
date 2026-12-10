@@ -19,7 +19,12 @@ CORE_VER   := 2.0.17
 # module as well as an 8 MB one. nvs stays at 0x9000 so saved settings survive the change; the
 # filesystem partition moves and shrinks to 128 kB, so saved setups are lost once (presets are
 # capped at 32 kB, so it stays ample). A partition change needs a USB flash - OTA cannot move it.
-FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc,PartitionScheme=min_spiffs
+# Upload speed is its own knob because it is the first thing to turn down when a flash fails part
+# way through. 921600 is the core's default and is fine over a native USB-serial-JTAG link; through
+# an external CH340/CP210x bridge, a hub, or a charge-grade cable it is where "serial noise or
+# corruption" comes from. "make flash-slow" is the same upload at 115200.
+UPLOAD_SPEED ?= 921600
+FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc,PartitionScheme=min_spiffs,UploadSpeed=$(UPLOAD_SPEED)
 ESP32_URL  := https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
 CLI        ?= arduino-cli
@@ -38,11 +43,12 @@ OTA_HOST   ?= 192.168.4.1
 OTA_PORT   ?= 3232
 DATA_DIR   := $(shell $(CLI) config get directories.data 2>/dev/null)
 ARDUINO15  := $(if $(DATA_DIR),$(DATA_DIR),$(HOME)/.arduino15)
+ESPTOOL_BIN ?= $(firstword $(wildcard $(ARDUINO15)/packages/esp32/tools/esptool_py/*/esptool))
 ESPOTA     ?= $(firstword $(wildcard $(ARDUINO15)/packages/esp32/hardware/esp32/$(CORE_VER)/tools/espota.py))
 
 .DEFAULT_GOAL := help
-.PHONY: help ports deps ui icons build flash ota ota-http monitor test clean \
-        probe-ui probe-build probe-flash probe-monitor shared-check
+.PHONY: help ports deps ui icons build flash flash-slow erase ota ota-http monitor test clean \
+        probe-ui probe-build probe-flash probe-flash-slow probe-monitor shared-check
 
 help:
 	@echo "make ports   list serial ports"
@@ -51,6 +57,10 @@ help:
 	@echo "make flash   build and upload over USB (PORT=$(PORT))"
 	@echo "make ota     upload over Wi-Fi to $(OTA_HOST):$(OTA_PORT)  (Magneto, or the home network if the device joined it)"
 	@echo "also: test, ui, icons, monitor, ota-http, clean"
+	@echo ""
+	@echo "if a flash dies part way through:"
+	@echo "make flash-slow   same upload at 115200 (noise, a hub, or a weak cable)"
+	@echo "make erase        full chip erase, then flash again"
 	@echo ""
 	@echo "the measurement probe (a second ESP32-S3):"
 	@echo "make probe-build / probe-flash / probe-monitor"
@@ -85,6 +95,18 @@ build: webui.h
 flash: build
 	@test -n "$(PORT)" || { echo "No ESP32-S3 port found. Plug the board in (hold BOOT while plugging if needed), run 'make ports', then 'make flash PORT=<port>'."; exit 1; }
 	$(CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir $(BUILD) .
+
+# Same upload with the baud rate right down. Try this before anything else when a flash stops part
+# way through with "serial noise or corruption" or "serial data stream stopped".
+flash-slow:
+	$(MAKE) flash UPLOAD_SPEED=115200
+
+# A full chip erase, at a baud rate that survives a marginal link. Worth doing when a half-written
+# flash leaves a bootloader that starts the application mid-upload, which then talks over esptool.
+erase:
+	@test -n "$(PORT)" || { echo "No port found. Run 'make ports'."; exit 1; }
+	@test -n "$(ESPTOOL_BIN)" || { echo "esptool not found under $(ARDUINO15). Run 'make deps' first."; exit 1; }
+	$(ESPTOOL_BIN) --chip esp32s3 --port $(PORT) --baud 115200 erase_flash
 
 ota: build
 	@test -n "$(ESPOTA)" || { echo "espota.py not found under $(ARDUINO15). Run 'make deps' first (or pass ESPOTA=/path/to/espota.py)."; exit 1; }
@@ -124,6 +146,9 @@ probe-ui: probe/probeui.h
 
 probe-build: shared-check probe/probeui.h
 	$(CLI) compile --fqbn $(FQBN) --output-dir probe/build probe
+
+probe-flash-slow:
+	$(MAKE) probe-flash UPLOAD_SPEED=115200
 
 probe-flash: probe-build
 	@test -n "$(PORT)" || { echo "No ESP32-S3 port found. Run 'make ports', then 'make probe-flash PORT=<port>'."; exit 1; }

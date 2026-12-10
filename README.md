@@ -172,6 +172,27 @@ arriving is not telemetry saying everything is fine.
 With no thermistors fitted locally and no probe paired, **nothing is watching the coil** except the
 timer, the duty ceiling and the stuck-pin watchdog. The page says so.
 
+## When a flash dies part way through
+
+`Invalid head of packet (0x0A)` and `Serial data stream stopped` both mean esptool stopped seeing
+protocol and started seeing something else. **0x0A is a newline** - that is almost always the
+application's own serial output, which means the board reset out of download mode mid-upload and
+started running. Things that cause it, roughly in order of likelihood:
+
+1. **The link is too fast for the cable or bridge.** `make flash-slow` repeats the upload at
+   115200. A charge-grade cable, a hub, or an external CH340/CP210x bridge will all do this at
+   921600 while being perfectly fine at 115200.
+2. **The auto-reset is marginal, so the board leaves download mode.** Hold **BOOT down for the
+   whole upload**, not just while plugging in - the application then cannot start no matter how
+   many times the board resets.
+3. **A half-written flash.** If the first attempt died after writing the bootloader, the board may
+   now boot into something broken that talks over esptool. `make erase` wipes it at 115200, then
+   flash again.
+4. **Power.** Plug into the machine directly rather than a hub.
+
+`UPLOAD_SPEED` is a plain make variable if you want something between the two, e.g.
+`make flash UPLOAD_SPEED=460800`.
+
 ## Notes
 
 - The soft AP is open and the API unauthenticated - the device is meant to live on its own network
