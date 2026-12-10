@@ -7,13 +7,10 @@
 #include "../engine.h"
 #include "../json.h"
 #include "../config.h"
-#include "../filt.h"
 #include "../ghupdate.h"
 #include "../netprobe.h"
 #include "../batt.h"
 #include "../link.h"
-#include "../safety.h"
-#include "../sclock.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -135,7 +132,7 @@ static void testEngine() {
   CHECK(near(e.elapsed(us + 91 * 1000000LL), 71));
 
   // trip latches: stop() does not clear it, tripReset() does
-  e.tripNow(us + 95 * 1000000LL, mg::TR_COIL_TEMP);
+  e.tripNow(us + 95 * 1000000LL, mg::TR_STUCK);
   CHECK(e.state == mg::ST_TRIP);
   e.stop();
   CHECK(e.state == mg::ST_TRIP);
@@ -301,66 +298,49 @@ static void testLink() {
 
 static void testConfig() {
   const char* js =
-    "{\"pins\":{\"drive\":7,\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":5,\"g\":6,\"b\":8,\"coil\":9,\"anode\":true,\"coilLow\":false},"
+    "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"coil\":-1,\"bat\":1,\"anode\":true,\"coilLow\":false},"
     "\"run\":{\"stages\":[{\"on\":true,\"hz\":12.3,\"pw\":55,\"sec\":120,\"col\":\"#ff8800\"},{\"on\":true,\"hz\":7,\"pw\":1000,\"sec\":60}],"
     "\"rFrom\":0,\"rTo\":1,\"rN\":2},"
     "\"max\":{\"hz\":100,\"pw\":5000},"
-    "\"safe\":{\"coilMax\":110,\"fetMax\":140,\"coilRate\":20,\"fetRate\":20,\"on\":true,\"needReset\":true,\"needProbe\":false},"
     "\"led\":{\"mode\":1,\"col\":\"#22ccff\",\"master\":70,\"dataSrc\":2,\"dataMin\":0,\"dataMax\":500,\"coilBright\":60},"
-    "\"hall\":{\"sens5c\":1.4,\"sens5p\":1.8,\"vcc\":3.3,\"ratio\":true},"
-    "\"therm\":{\"beta\":3950,\"r0\":10,\"rs\":10,\"top\":false}}";
+    "\"link\":{\"on\":true,\"required\":false,\"lostSec\":3},"
+    "\"bat\":{\"on\":true,\"rTop\":100,\"rBot\":100,\"mAh\":1100,\"esr\":0.15,\"adcLoad\":0,\"floor\":0.03,\"warnOn\":true,\"warnMin\":10}}";
   mg::Config c;
   bool pinsOk = false;
   CHECK(mg::cfgFromJson(js, strlen(js), c, &pinsOk));
   CHECK(pinsOk);
-  CHECK(c.pins.drive == 7 && c.pins.coil == 9);
+  CHECK(c.pins.drive == 7 && c.pins.com == 5 && c.pins.bat == 1);
+  CHECK(c.pins.coil == -1 && !mg::pinFitted(c.pins.coil));
   CHECK(c.plan.n == 2);
   CHECK(near(c.plan.st[0].hz, 12.3, 1e-4));
   CHECK(near(c.plan.st[0].col.r, 255) && near(c.plan.st[0].col.g, 136));
   CHECK(c.plan.repFrom == 0 && c.plan.repTo == 1 && c.plan.repN == 2);
   CHECK(c.maxHz == 100.f && c.maxPw == 5000.f);
-  CHECK(c.safe.coilMaxF == 110.f && !c.safe.needProbe);
   CHECK(c.led.mode == 1 && c.led.master == 70);
-  CHECK(near(c.hall.sens5p, 1.8, 1e-4));
-  CHECK(c.filt.mode == 0 && !c.filt.notch && c.filt.notchHz == 60 && c.filt.specAvg == 0);  // default: off
+  CHECK(c.bat.on && c.bat.mAh == 1100.f);
+  CHECK(c.link.on && !c.link.required);
 
   // a duplicate pin falls back to defaults but keeps polarity
-  const char* bad = "{\"pins\":{\"drive\":7,\"hallC\":7,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":5,\"g\":6,\"b\":8,\"coil\":9,\"anode\":false}}";
+  const char* bad = "{\"pins\":{\"drive\":7,\"r\":7,\"g\":4,\"b\":3,\"com\":5,\"anode\":false}}";
   CHECK(mg::cfgFromJson(bad, strlen(bad), c, &pinsOk));
   CHECK(!pinsOk);
-  CHECK(c.pins.drive == 7 && c.pins.hallC == -1);      // the default board has no sensors fitted
+  CHECK(c.pins.drive == 7 && c.pins.r == 6);
   CHECK(c.pins.anode == false);
 
-  // optional hardware: -1 is "not fitted" and must validate, and must not collide with itself
-  const char* none = "{\"pins\":{\"drive\":7,\"hallC\":-1,\"hallP\":-1,\"thC\":-1,\"thF\":-1,"
-                     "\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"coil\":-1,\"bat\":1}}";
-  CHECK(mg::cfgFromJson(none, strlen(none), c, &pinsOk));
+  // a config written before com/bat existed describes a board without them - it must not inherit
+  // the defaults, because those could collide with a pin it already uses
+  const char* oldCfg = "{\"pins\":{\"drive\":7,\"r\":5,\"g\":6,\"b\":8,\"coil\":9}}";
+  CHECK(mg::cfgFromJson(oldCfg, strlen(oldCfg), c, &pinsOk));
   CHECK(pinsOk);
-  CHECK(c.pins.com == 5 && c.pins.bat == 1 && c.pins.coil == -1);
-  CHECK(!mg::pinFitted(c.pins.hallC) && mg::pinFitted(c.pins.bat));
+  CHECK(c.pins.com == -1 && c.pins.bat == -1);
+  CHECK(c.pins.r == 5 && c.pins.coil == 9);
 
-  // the battery divider is analog, so it is held to the ADC pins like any other probe
+  // the battery divider is analog and cannot share a pin
   const char* badBat = "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":18}}";
   CHECK(mg::cfgFromJson(badBat, strlen(badBat), c, &pinsOk));
   CHECK(!pinsOk);
-
-  // ... and it still cannot sit on a pin something else already uses
   const char* dupBat = "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":7}}";
   CHECK(mg::cfgFromJson(dupBat, strlen(dupBat), c, &pinsOk));
-  CHECK(!pinsOk);
-
-  // the battery section round-trips and clamps
-  const char* bj = "{\"bat\":{\"on\":true,\"rTop\":100,\"rBot\":100,\"mAh\":1100,\"esr\":0.15,"
-                   "\"adcLoad\":0,\"floor\":0.03,\"warnOn\":true,\"warnMin\":10}}";
-  CHECK(mg::cfgFromJson(bj, strlen(bj), c, &pinsOk));
-  CHECK(c.bat.on && c.bat.mAh == 1100.f && near(c.bat.esr, 0.15, 1e-5));
-  const char* bclamp = "{\"bat\":{\"mAh\":9,\"esr\":99,\"floor\":0.9,\"warnMin\":9999}}";
-  CHECK(mg::cfgFromJson(bclamp, strlen(bclamp), c, &pinsOk));
-  CHECK(c.bat.mAh == 50.f && c.bat.esr == 5.f && c.bat.floorSoc == 0.5f && c.bat.warnMin == 600.f);
-
-  // ADC inputs must be GPIO 1-9
-  const char* badAdc = "{\"pins\":{\"drive\":5,\"hallC\":21,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":6,\"g\":7,\"b\":8,\"coil\":9}}";
-  CHECK(mg::cfgFromJson(badAdc, strlen(badAdc), c, &pinsOk));
   CHECK(!pinsOk);
 
   // ceilings clamp the plan itself
@@ -368,280 +348,14 @@ static void testConfig() {
     "{\"run\":{\"stages\":[{\"on\":true,\"hz\":200,\"pw\":9000,\"sec\":10}]},\"max\":{\"hz\":50,\"pw\":500}}";
   CHECK(mg::cfgFromJson(ceil, strlen(ceil), c, &pinsOk));
   CHECK(c.plan.st[0].hz == 50.f && c.plan.st[0].pwUs == 500.f);
-
-  // ... and with no ceiling the period still does: 9 ms asked for at 200 Hz (5 ms period)
-  const char* wide = "{\"run\":{\"stages\":[{\"on\":true,\"hz\":200,\"pw\":9000,\"sec\":10}]}}";
-  CHECK(mg::cfgFromJson(wide, strlen(wide), c, &pinsOk));
-  CHECK(c.plan.st[0].pwUs == 4999.f);
-  CHECK(mg::dutyOf(c.plan.st[0].hz, c.plan.st[0].pwUs) < 1.f);
-
-  // the magnet escape hatch has defaults and takes settings
-  const char* mag = "{\"safe\":{\"magAp\":true,\"magUt\":1500,\"magSec\":8}}";
-  CHECK(mg::cfgFromJson(mag, strlen(mag), c, &pinsOk));
-  CHECK(c.safe.magAp && c.safe.magUt == 1500.f && c.safe.magSec == 8.f);
-  const char* magOff = "{\"safe\":{\"magAp\":false,\"magUt\":5,\"magSec\":900}}";
-  CHECK(mg::cfgFromJson(magOff, strlen(magOff), c, &pinsOk));
-  CHECK(!c.safe.magAp && c.safe.magUt == 200.f && c.safe.magSec == 60.f);   // out of range clamps
-
-  const char* filt = "{\"filt\":{\"mode\":2,\"notch\":true,\"notchHz\":50,\"specAvg\":3}}";
-  CHECK(mg::cfgFromJson(filt, strlen(filt), c, &pinsOk));
-  CHECK(c.filt.mode == 2 && c.filt.notch && c.filt.notchHz == 50 && c.filt.specAvg == 3);
-  const char* filtClamp = "{\"filt\":{\"mode\":99,\"notchHz\":52,\"specAvg\":99}}";
-  CHECK(mg::cfgFromJson(filtClamp, strlen(filtClamp), c, &pinsOk));
-  CHECK(c.filt.mode == mg::FILT_MODE_MAX && c.filt.notchHz == 50 && c.filt.specAvg == mg::SPEC_AVG_MAX);
+  const char* noCeil = "{\"run\":{\"stages\":[{\"on\":true,\"hz\":200,\"pw\":9000,\"sec\":10}]}}";
+  CHECK(mg::cfgFromJson(noCeil, strlen(noCeil), c, &pinsOk));
+  CHECK(c.plan.st[0].pwUs == 4999.f);        // the period caps it, and never equals the period
 
   CHECK(mg::presetsJsonOk("[]", 2));
   CHECK(mg::presetsJsonOk("[{\"name\":\"a\"}]", 14));
   CHECK(!mg::presetsJsonOk("{}", 2));
   CHECK(!mg::presetsJsonOk("[{", 2));
-}
-
-// The pipeline's "off" state has to reproduce exactly what it did before filtering existed, and the
-// notch has to actually notch (and never blow up) across both mains frequencies.
-static void testFilt() {
-  CHECK(mg::filtFieldHz(0) == 300.f);     // the fixed cutoffs this always used, unchanged at mode 0
-  CHECK(mg::filtDbHz(0) == 500.f);
-  CHECK(mg::filtModeClamp(-5) == 0 && mg::filtModeClamp(99) == mg::FILT_MODE_MAX);
-  CHECK(mg::specAvgClamp(-5) == 0 && mg::specAvgClamp(99) == mg::SPEC_AVG_MAX);
-  CHECK(mg::filtSpecAlpha(0) == 1.f);      // off = each frame replaces the last, no blending
-  for (int m = 1; m <= mg::FILT_MODE_MAX; m++) {
-    CHECK(mg::filtFieldHz(m) < mg::filtFieldHz(m - 1));   // strictly stronger smoothing each step up
-    CHECK(mg::filtDbHz(m) < mg::filtDbHz(m - 1));
-  }
-  CHECK(near(mg::emaAlpha(0.f, 1000.f), 1.f));     // no cutoff = no smoothing (pass the sample through)
-  CHECK(mg::emaAlpha(300.f, 0.f) == 1.f);          // guarded against a bogus sample rate
-  CHECK(mg::emaAlpha(300.f, 10000.f) > 0.f && mg::emaAlpha(300.f, 10000.f) < 1.f);
-
-  // identity (pass-through) when the frequency makes no sense for this sample rate
-  mg::Biquad id = mg::notchCoeffs(0.f, 8000.f, 12.f);
-  CHECK(id.b0 == 1.f && id.b1 == 0.f && id.b2 == 0.f && id.a1 == 0.f && id.a2 == 0.f);
-  id = mg::notchCoeffs(60.f, 100.f, 12.f);          // past Nyquist at this rate
-  CHECK(id.b0 == 1.f && id.a1 == 0.f);
-
-  for (float f0 : {50.f, 60.f}) {
-    const float fs = 8000.f;
-    mg::Biquad c = mg::notchCoeffs(f0, fs, 12.f);
-    auto rmsAt = [&](float freq) {
-      mg::BiquadState st;
-      const int n = 4000;
-      double inSq = 0, outSq = 0;
-      for (int i = 0; i < n; i++) {
-        float t = (float)i / fs;
-        float x = sinf(mg::TAU_F * freq * t);
-        float y = mg::biquadStep(c, st, x);
-        CHECK(std::isfinite(y) && fabsf(y) < 5.f);     // bounded and stable, never blows up
-        if (i >= n / 2) { inSq += (double)x * x; outSq += (double)y * y; }   // skip the startup transient
-      }
-      return sqrt(outSq / inSq);
-    };
-    CHECK(rmsAt(f0) < 0.1);           // the notch frequency itself is strongly attenuated
-    CHECK(rmsAt(200.f) > 0.85);       // well clear of the notch: passed through close to untouched
-  }
-
-  // NaN / Inf inputs must never poison the biquad or EMA smoothers permanently
-  mg::Biquad c60 = mg::notchCoeffs(60.f, 8000.f, 12.f);
-  mg::BiquadState nst;
-  CHECK(mg::biquadStep(c60, nst, NAN) == 0.f);
-  CHECK(std::isfinite(mg::biquadStep(c60, nst, 42.f)));
-  nst.y1 = NAN;
-  CHECK(mg::biquadStep(c60, nst, 10.f) == 0.f);
-  CHECK(std::isfinite(mg::biquadStep(c60, nst, 10.f)));
-
-  CHECK(near(mg::emaStep(NAN, 25.f, 0.2f), 25.f));
-  CHECK(near(mg::emaStep(25.f, NAN, 0.2f), 25.f));
-  CHECK(near(mg::emaStep(0.f, 100.f, 0.25f), 25.f));
-}
-
-// Continuous ADC DMA stall recovery and stale-sensor fail-safe: a silent timeout stream must bounce
-// the controller within SENSE_STALL_MS, escalate to full re-init if bounces fail, hold thermistors
-// steady across a brief bounce, and fail safe to "no probe" if no fresh data arrives for >= 1.5 s.
-
-// The band-pass: off is an exact pass-through, each corner lands where it was asked for (-3 dB), it
-// rolls off both sides, a re-prime starts without a step, and it stays well-behaved at a 0.1 Hz
-// high-pass on a 10 kHz stream - the case a float biquad gets badly wrong.
-static double bandGain(float hp, float lp, float fs, float f) {
-  mg::BandPass c = mg::bandCoeffs(hp, lp, fs);
-  mg::BandState st;
-  double acc = 0;
-  int n = (int)(fs * 40.f / (f < 1.f ? f : 1.f));          // long enough to settle at low frequencies
-  if (n > 2000000) n = 2000000;
-  int settle = n / 2, cnt = 0;
-  for (int i = 0; i < n; i++) {
-    float x = sinf(6.28318530718f * f * (float)(i % (int)(fs * 1000.f)) / fs);
-    float y = mg::bandStep(c, st, x);
-    if (i >= settle) { acc += (double)y * y; cnt++; }
-  }
-  return sqrt(acc / cnt) / sqrt(0.5);
-}
-static void testBand() {
-  mg::BandPass off = mg::bandCoeffs(0.f, 0.f, 10000.f);
-  CHECK(!mg::bandActive(off));
-  mg::BandState st;
-  CHECK(mg::bandStep(off, st, 123.4f) == 123.4f);
-  // nonsense corners switch that side off instead of filtering everything away
-  CHECK(mg::bandCoeffs(0.f, 6000.f, 10000.f).lpB == 0.f);          // past Nyquist
-  CHECK(mg::bandCoeffs(500.f, 200.f, 10000.f).hpA == 0.f);         // high-pass above the low-pass
-  CHECK(mg::bandCoeffs(500.f, 200.f, 10000.f).lpB > 0.f);
-  // -3 dB at the corner, within a few percent, both sides
-  CHECK(fabs(bandGain(0.f, 1000.f, 10000.f, 1000.f) - 0.7071) < 0.04);
-  CHECK(fabs(bandGain(10.f, 0.f, 10000.f, 10.f) - 0.7071) < 0.04);
-  CHECK(bandGain(0.f, 1000.f, 10000.f, 50.f) > 0.98);              // passband untouched
-  CHECK(bandGain(0.f, 200.f, 10000.f, 2000.f) < 0.03);             // a decade up: ~-40 dB
-  CHECK(bandGain(100.f, 0.f, 10000.f, 10.f) < 0.03);               // a decade down
-  CHECK(bandGain(5.f, 500.f, 10000.f, 60.f) > 0.95);               // band centre
-  CHECK(fabs(bandGain(0.1f, 0.f, 10000.f, 0.1f) - 0.7071) < 0.06); // tiny corner, still where asked
-  // DC is removed by the high-pass, kept by the low-pass
-  mg::BandPass hp = mg::bandCoeffs(1.f, 0.f, 1000.f), lp = mg::bandCoeffs(0.f, 10.f, 1000.f);
-  mg::BandState a, b;
-  float yh = 0, yl = 0;
-  for (int i = 0; i < 20000; i++) { yh = mg::bandStep(hp, a, 50.f); yl = mg::bandStep(lp, b, 50.f); }
-  CHECK(fabs(yh) < 0.01f && fabs(yl - 50.f) < 0.01f);
-  // primed: the first output after a reseed is the steady-state output, no step transient
-  mg::BandState p;
-  CHECK(fabs(mg::bandStep(lp, p, 80.f) - 80.f) < 1e-3f);
-  mg::BandState q;
-  CHECK(fabs(mg::bandStep(hp, q, 80.f)) < 1e-3f);
-  // a notch primed on a steady value outputs that value at once (no ring)
-  mg::Biquad n = mg::notchCoeffs(60.f, 10000.f, 12.f);
-  mg::BiquadState ns;
-  mg::biquadPrime(ns, 25.f);
-  CHECK(fabs(mg::biquadStep(n, ns, 25.f) - 25.f) < 1e-3f);
-  // config parse and clamps
-  mg::Config c;
-  bool pinsOk = true;
-  const char* j = "{\"filt\":{\"hp\":2.5,\"lp\":800}}";
-  CHECK(mg::cfgFromJson(j, strlen(j), c, &pinsOk));
-  CHECK(near(c.filt.hpHz, 2.5, 1e-4) && near(c.filt.lpHz, 800.0, 1e-3));
-  const char* j2 = "{\"filt\":{\"hp\":0,\"lp\":-5}}";
-  CHECK(mg::cfgFromJson(j2, strlen(j2), c, &pinsOk));
-  CHECK(c.filt.hpHz == 0.f && c.filt.lpHz == 0.f);
-  c.setDefaults();
-  CHECK(c.filt.hpHz == 0.f && c.filt.lpHz == 0.f);                 // default: band-pass off
-}
-
-// The sample clock: recovers a straight line from block arrival times that are always late by a
-// varying amount, re-anchors when samples are dropped, and ignores a nonsense rate.
-static void testSampleClock() {
-  const double tsTrue = 99.2;                                      // what the hardware really does
-  mg::SampleClock k;
-  k.reset(100.0);                                                  // what the config said
-  unsigned seed = 12345;
-  auto rnd = [&]() { seed = seed * 1103515245u + 12345u; return (double)((seed >> 8) & 0xffff) / 65536.0; };
-  double t0 = 5e6, idx = 0;
-  for (int b = 0; b < 2000; b++) {                                 // ~26 s of 13 ms blocks
-    idx += 128;
-    double conv = t0 + idx * tsTrue;
-    double late = 20 + rnd() * 900 + (rnd() < 0.05 ? 4000 : 0);    // scheduling delay, some big ones
-    k.onBlock(idx, conv + late);
-  }
-  CHECK(k.valid && k.n >= 4 && k.locked());
-  CHECK(fabs(k.ts - tsTrue) < 0.005);                             // < 50 ppm
-  double err = k.at(idx) - (t0 + idx * tsTrue);
-  CHECK(err > -5 && err < 120);                                    // on the low envelope, tens of us
-  // samples dropped: every block suddenly 20 ms late -> re-anchor within a couple of seconds
-  double gap = 20000;
-  for (int b = 0; b < 300; b++) {
-    idx += 128;
-    k.onBlock(idx, t0 + idx * tsTrue + gap + 30 + rnd() * 300);
-  }
-  err = k.at(idx) - (t0 + idx * tsTrue + gap);
-  CHECK(err > -5 && err < 400);
-  CHECK(fabs(k.ts - tsTrue) < 0.005);                             // the rate survived the re-anchor
-  CHECK(k.locked());
-  // an explicit restart (ADC bounce) keeps the rate and re-locks within a fraction of a second
-  k.restart();
-  CHECK(!k.locked());
-  for (int b = 0; b < 30; b++) { idx += 128; k.onBlock(idx, t0 + idx * tsTrue + gap + 30 + rnd() * 300); }
-  CHECK(k.locked() && fabs(k.ts - tsTrue) < 0.005);
-  // early block pulls the line down at once
-  mg::SampleClock e;
-  e.reset(100.0);
-  e.onBlock(1000, 200000);
-  e.onBlock(2000, 290000);                                         // earlier than 100 us/sample allows
-  CHECK(e.at(2000) <= 290000.0 + 1e-6);
-}
-
-// Thermal trips need the condition to hold, not one bad window; a real one still trips fast.
-static void testSafetyGate() {
-  mg::SafetyLim lim{110.f, 140.f, 20.f, 20.f, true};
-  mg::SafetyIn ok{true, true, 90.f, 95.f, 1.f, 1.f};
-  mg::SafetyGate g;
-  CHECK(g.step(ok, lim, 250) == mg::TR_NONE);
-  mg::SafetyIn hot = ok;
-  hot.tC = 115.f;
-  CHECK(g.step(hot, lim, 250) == mg::TR_NONE);                    // one window over: not yet
-  CHECK(g.step(ok, lim, 250) == mg::TR_NONE);                     // back under: the count restarts
-  CHECK(g.step(hot, lim, 250) == mg::TR_NONE);
-  CHECK(g.step(hot, lim, 250) == mg::TR_COIL_TEMP);               // two in a row: trip (0.5 s)
-  g.reset();
-  mg::SafetyIn lost = ok;
-  lost.okF = false;
-  for (int i = 0; i < 5; i++) CHECK(g.step(lost, lim, 250) == mg::TR_NONE);   // 1.25 s: ride through
-  CHECK(g.step(lost, lim, 250) == mg::TR_PROBE);                  // 1.5 s: the probe really is gone
-  g.reset();
-  mg::SafetyLim noProbe = lim;
-  noProbe.needProbe = false;
-  for (int i = 0; i < 20; i++) CHECK(g.step(lost, noProbe, 250) == mg::TR_NONE);
-  g.reset();
-  mg::SafetyIn fast = ok;
-  fast.dtdtF = 30.f;
-  for (int i = 0; i < 7; i++) CHECK(g.step(fast, lim, 250) == mg::TR_NONE);
-  CHECK(g.step(fast, lim, 250) == mg::TR_FET_RATE);               // 2 s held
-  g.reset();
-  CHECK(g.step(hot, lim, 60000) == mg::TR_NONE);                  // a stalled loop is not 60 s held
-}
-
-static void testSenseWatch() {
-  mg::SenseWatch w;
-  w.reset(1000);
-  CHECK(w.checkStall(1100) == mg::SENSE_ACT_NONE);
-  w.onData(1150);
-  CHECK(w.checkStall(1300) == mg::SENSE_ACT_NONE);
-
-  // Stall starts after t=1150: three soft bounces, then a full re-init on the fourth timeout window
-  CHECK(w.checkStall(1350) == mg::SENSE_ACT_BOUNCE);
-  CHECK(w.checkStall(1450) == mg::SENSE_ACT_NONE);     // rate-limited while the bounce settles
-  CHECK(w.checkStall(1550) == mg::SENSE_ACT_BOUNCE);
-  CHECK(w.checkStall(1750) == mg::SENSE_ACT_BOUNCE);
-  CHECK(w.checkStall(1950) == mg::SENSE_ACT_REINIT);
-  CHECK(!w.stalled(2600));
-  CHECK(w.stalled(2650));                              // >= 1500 ms since last good data
-
-  // Data returning clears the bounce escalation counter immediately
-  w.onData(2700);
-  CHECK(!w.stalled(2700));
-  CHECK(w.bounces == 0);
-  CHECK(w.checkStall(2900) == mg::SENSE_ACT_BOUNCE);
-
-  // Thermistor window: boot with dead DMA stays unready (ok == false, NAN)
-  mg::SenseWatch tw;
-  tw.reset(0);
-  float tF = NAN;
-  bool ok = false;
-  tw.thermWindow(0, 250, false, false, NAN, tF, ok);
-  CHECK(!ok && std::isnan(tF));
-
-  // Valid thermistor windows smooth normally
-  tw.thermWindow(0, 500, true, true, 78.f, tF, ok);
-  CHECK(ok && near(tF, 78.f));
-  tw.thermWindow(0, 750, true, true, 88.f, tF, ok);
-  CHECK(ok && near(tF, 81.f));
-
-  // A brief 1-2 bin DMA dropout during an NVS erase + bounce keeps the reading alive (no false trip)
-  tw.thermWindow(0, 1000, false, false, NAN, tF, ok);
-  CHECK(ok && near(tF, 81.f));
-  tw.thermWindow(0, 1500, false, false, NAN, tF, ok);
-  CHECK(ok && near(tF, 81.f));
-
-  // If DMA still has not delivered thermistor samples after SENSE_STALE_MS (1500 ms), fail safe!
-  tw.thermWindow(0, 2250, false, false, NAN, tF, ok);
-  CHECK(!ok && std::isnan(tF));
-
-  // Recovery when samples come back, and immediate (250 ms) invalidation on a real open probe
-  tw.thermWindow(0, 2500, true, true, 82.f, tF, ok);
-  CHECK(ok && near(tF, 82.f));
-  tw.thermWindow(0, 2750, true, false, NAN, tF, ok);
-  CHECK(!ok && std::isnan(tF));
 }
 
 static void testGh() {
@@ -748,11 +462,6 @@ int main() {
   testBatt();
   testLink();
   testConfig();
-  testFilt();
-  testBand();
-  testSampleClock();
-  testSafetyGate();
-  testSenseWatch();
   testGh();
   if (failures) {
     printf("%d failure(s)\n", failures);

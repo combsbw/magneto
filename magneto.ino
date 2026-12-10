@@ -29,7 +29,7 @@
  * and need an explicit reset with a fresh in-range reading (both behaviors configurable).
  *
  * Files: engine.h (plan/stage engine, host-tested), config.h + json.h (settings), coil.cpp (1 us pulse
- * ISR), sense.cpp (DMA ADC: 2x hall + 2x NTC, FFT, phase fold), leds.cpp (patterns),
+ * ISR), linkradio.cpp (ESP-NOW to the measurement probe), leds.cpp (patterns),
  * ghupdate.h (GitHub release update), webui.h (the page, icon and manifest, generated).
  */
 #include <WiFi.h>
@@ -43,6 +43,8 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <time.h>
+#include <driver/adc.h>
+#include <esp_adc_cal.h>
 #include "driver/gpio.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -52,14 +54,12 @@
 #include "json.h"
 #include "config.h"
 #include "coil.h"
-#include "sense.h"
 #include "leds.h"
 #include "webui.h"
 #include "netprobe.h"
 #include "ghupdate.h"
 #include "batt.h"
 #include "linkradio.h"
-#include "safety.h"
 
 #define FW_VERSION "0.3.0"
 #define STA_JOIN_MS 12000
@@ -97,8 +97,6 @@ static volatile uint32_t updStartAt = 0;
 static volatile uint32_t lastApiMs = 0;
 static const char* apWhy = "";           // why this boot is an access point, for the page to explain
 static bool apPortal = false;            // true = answer every probe with the page (captive pop-up)
-static uint32_t magHoldMs = 0;           // how long a steady field has been on a hall sensor
-static float magPeak = 0;                // |B| seen while that field has been held, microtesla
 
 static Preferences prefs;
 static String cfgRaw;
@@ -109,7 +107,6 @@ static uint32_t cfgDirtyAt = 0;
 // coil drive as last applied, so loop() only reprograms the timer on a real change
 static bool drvOn = false;
 static float drvHz = 0, drvPw = 0;
-static SenseSnap snapCache;
 
 // ---- battery ---------------------------------------------------------------------------------
 // Pack voltage and charge come from the divider; the runtime projection comes from the charge this
@@ -117,6 +114,7 @@ static SenseSnap snapCache;
 // being run. Capacity only turns that slope into an amp figure to show. Updated on the 250 ms tick.
 static mg::BattTrend batTrend;
 static float batPackV = NAN, batSoc = NAN, batAmps = 0.f, batSecs = -1.f;
+static bool batOk = false;
 static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any projection is offered
 
 // ---- the measurement probe, over ESP-NOW -------------------------------------------------------
@@ -125,7 +123,6 @@ static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any proj
 static mg::LinkTelem rxTelem;
 static bool rxHave = false;
 static uint32_t linkSeq = 0;
-static mg::SafetyGate safeGate;          // thermal trips, debounced against one bad window              // refreshed each loop pass for safety checks and the LEDs
 
 // Safari opens spare connections and sends nothing; drop a silent one when another is waiting.
 // A fetch the page abandons client-side (its own AbortController timeout) can leave the same kind of
@@ -152,33 +149,18 @@ static DNSServer dns;
 #define LOCK() xSemaphoreTake(engMtx, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(engMtx)
 
-static void applyFilt() {
-  SenseFilt filt{cfg.filt.mode, cfg.filt.notch, cfg.filt.notchHz, cfg.filt.specAvg, cfg.filt.hpHz, cfg.filt.lpHz};
-  senseSetFilt(filt);
-}
-
-static void applySense() {
-  senseBegin(cfg.pins.hallC, cfg.pins.hallP, cfg.pins.thC, cfg.pins.thF, cfg.pins.bat);
-  SenseCal cal{cfg.hall.sens5c, cfg.hall.sens5p, cfg.hall.vcc, cfg.hall.ratio,
-               cfg.therm.beta, cfg.therm.r0k, cfg.therm.rsk, cfg.therm.top};
-  senseSetCal(cal);
-  applyFilt();
-}
-
 static void applyHardware() {
   ledsApply(cfg.pins);
   coilInit(cfg.pins.drive);
-  applySense();
+  batBegin(cfg.pins.bat);
 }
 
 // ---- LED task: 250 Hz --------------------------------------------------------------------------------------------
 static void ledTask(void*) {
   TickType_t last = xTaskGetTickCount();
   const TickType_t period = pdMS_TO_TICKS(4) > 0 ? pdMS_TO_TICKS(4) : 1;
-  SenseSnap sn = {};
   int skip = 0;
   for (;;) {
-    if (++skip >= 10) { skip = 0; senseCopy(sn); }     // data feedback needs ~25 Hz, not 250
     int64_t now = esp_timer_get_time();
     LedInput in;
     LOCK();
@@ -198,10 +180,9 @@ static void ledTask(void*) {
     in.otaBusy = otaBusy;
     in.client = (uint32_t)(millis() - lastApiMs) < 10000;
     switch (snapshot.led.dataSrc) {
-      case 1: in.dataVal = sn.tF; break;
-      case 2: in.dataVal = sn.bAvg0; break;
-      case 3: in.dataVal = sn.dbMax; break;
-      default: in.dataVal = sn.tC; break;
+      case 1: in.dataVal = (rxHave && (rxTelem.flags & mg::LF_COIL_T)) ? rxTelem.tCoilF : NAN; break;
+      case 2: in.dataVal = (rxHave && (rxTelem.flags & mg::LF_FIELD)) ? rxTelem.bPeakUt : NAN; break;
+      default: in.dataVal = isnan(batSoc) ? NAN : batSoc * 100.f; break;
     }
     ledsRender(snapshot, in, now);
     vTaskDelayUntil(&last, period);
@@ -209,17 +190,9 @@ static void ledTask(void*) {
 }
 
 // ---- settings storage ---------------------------------------------------------------------------------------------
-// Writing NVS stalls the ADC DMA, so the sampler is re-armed afterwards. Both halves are poison
-// during a treatment: the bounce costs a thermistor window, that window going stale reads as a
-// missing probe, and the probe trip then stops the coil ~5 s after an otherwise ordinary settings
-// save. The write waits for the coil to stop (see loop()); if one is forced through anyway - a
-// reboot, an update, the magnet hatch - the re-arm is deferred to senseBounceDue.
-static bool senseBounceDue = false;
 static void cfgSaveNow() {
   prefs.putBytes("cfg", cfgRaw.c_str(), cfgRaw.length());
   cfgDirty = false;
-  if (coilRunning()) senseBounceDue = true;
-  else senseBounce();
 }
 
 static void cfgLoad() {
@@ -242,7 +215,6 @@ static void cfgLoad() {
 }
 
 // Defined with the rest of the safety work, below; the status JSON reports it.
-static bool magArmed(const SenseSnap& s);
 
 // ---- web API --------------------------------------------------------------------------------------------------------
 static void sendJson(int code, const char* body) {
@@ -252,8 +224,6 @@ static void sendJson(int code, const char* body) {
 
 static int stateJson(char* buf, size_t cap) {
   int64_t now = esp_timer_get_time();
-  SenseSnap s;
-  senseCopy(s);
   LOCK();
   double t = eng.elapsed(now);
   if (eng.total > 0 && t > eng.total) t = eng.total;
@@ -263,35 +233,28 @@ static int stateJson(char* buf, size_t cap) {
   double stageT = 0;
   if (eng.state == mg::ST_RUN) eng.drive(now, &hz, &pw, &stageIdx, &stageT);
   else if (stageIdx >= 0) { hz = eng.plan.st[stageIdx].hz; pw = eng.plan.st[stageIdx].pwUs; }
+  const bool pf = rxHave && (rxTelem.flags & mg::LF_FIELD);
   int n = snprintf(buf, cap,
     "{\"app\":\"magneto\",\"ver\":\"%s\",\"s\":\"%s\",\"t\":%.2f,\"total\":%.1f,\"stage\":%d,\"nwin\":%d,"
     "\"hz\":%.1f,\"pw\":%.0f,\"duty\":%.5f,\"trip\":%d,\"rev\":%lu,\"ota\":%d,\"up\":%lu,\"net\":\"%s\",\"fail\":%d,"
-    "\"rst\":\"%s\",\"bo\":%lu,\"heap\":%lu,\"rssi\":%d,\"ps\":%d,\"fftn\":%d,"
+    "\"rst\":\"%s\",\"bo\":%lu,\"heap\":%lu,\"rssi\":%d,"
     "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,"
-    "\"lk\":%d,\"lkp\":%d,\"lkage\":%lu,\"lkch\":%d,\"lklost\":%lu,\"lkt\":%.1f,\"lkf\":%.1f,\"lkflg\":%u,"
-    "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
-    "\"ba0\":%.2f,\"ba1\":%.2f,\"brms\":%.2f,\"ss\":%.1f,\"f\":%.2f,\"fa\":%.2f,\"snr\":%.1f,"
-    "\"z0\":%d,\"z1\":%d,\"zb\":%d,\"zf\":%d,\"zq\":%lu,\"clk\":%d,\"clip\":%d,\"fs\":%.0f,"
-    "\"tc\":%.1f,\"tf\":%.1f,\"dc\":%.1f,\"dfr\":%.1f,\"okc\":%d,\"okf\":%d,"
-    "\"pwmax\":%.0f,\"mga\":%d,\"mgh\":%.1f,\"hwpw\":%lu,\"hwper\":%lu}",
+    "\"lk\":%d,\"lkp\":%d,\"lkage\":%lu,\"lkch\":%d,\"lklost\":%lu,\"lkflg\":%u,"
+    "\"lkt\":%.1f,\"lkf\":%.1f,\"lkb\":%.2f,\"lkba\":%.2f,\"lkdb\":%.2f,\"lkhz\":%.2f,"
+    "\"pwmax\":%.0f,\"hwpw\":%lu,\"hwper\":%lu}",
     FW_VERSION, mg::stateName(eng.state), t, eng.total, stageIdx, eng.nWin,
     hz, pw, mg::dutyOf(hz, pw) * 100.0, (int)eng.trip, (unsigned long)cfgRev, otaBusy ? 1 : 0,
     (unsigned long)(millis() / 1000), radioSta ? "sta" : "ap", staFailed ? 1 : 0,
     rstName, (unsigned long)boCount, (unsigned long)ESP.getFreeHeap(), radioSta ? (int)WiFi.RSSI() : 0,
-    sensePsram() ? 1 : 0, senseFftPoints(),
-    (cfg.bat.on && snapCache.batOk) ? 1 : 0, isnan(batPackV) ? 0.0 : batPackV,
+    (cfg.bat.on && batOk) ? 1 : 0, isnan(batPackV) ? 0.0 : batPackV,
     isnan(batSoc) ? 0.0 : batSoc, batAmps, batSecs,
     (cfg.link.on && linkWatch().up) ? 1 : 0, linkPaired() ? 1 : 0,
     (unsigned long)(linkWatch().ever ? linkWatch().ageMs(millis()) : 0), linkChannel(),
-    (unsigned long)linkWatch().lost,
+    (unsigned long)linkWatch().lost, (unsigned)(rxHave ? rxTelem.flags : 0),
     rxHave ? rxTelem.tCoilF : 0.f, rxHave ? rxTelem.tFetF : 0.f,
-    (unsigned)(rxHave ? rxTelem.flags : 0),
-    s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
-    s.bAvg0, s.bAvg1, s.bRms0, s.statSec, s.pkHz, s.pkAmp, s.pkSnr,
-    s.zeroed0 ? 1 : 0, s.zeroed1 ? 1 : 0, (int)s.zBusy, (int)s.zFail, (unsigned long)s.zSeq, s.clk ? 1 : 0,
-    s.clip ? 1 : 0, s.fs,
-    isnan(s.tC) ? 0.0 : s.tC, isnan(s.tF) ? 0.0 : s.tF, s.dtdtC, s.dtdtF, s.okC ? 1 : 0, s.okF ? 1 : 0,
-    mg::pwFor(hz, mg::PW_MAX_US, cfg.maxPw), magArmed(s) ? 1 : 0, magHoldMs / 1000.f,
+    pf ? rxTelem.bPeakUt : 0.f, pf ? rxTelem.bAvgUt : 0.f, pf ? rxTelem.dbdtMax : 0.f,
+    (rxHave && (rxTelem.flags & mg::LF_FREQ)) ? rxTelem.hz : 0.f,
+    mg::pwFor(hz, mg::PW_MAX_US, cfg.maxPw),
     // Ground truth, read back off the pulse timer itself rather than from the plan: the on-time and
     // period the ISR is really producing. The page checks the slider against these, so "the slider
     // says 400 us" is backed by the hardware and not by the page agreeing with itself.
@@ -323,20 +286,12 @@ static const char* runCmd(const char* cmd, float argHz, float argPw, int argCh, 
     linkForget();
     return nullptr;
   }
-  if (!strcmp(cmd, "zero")) { senseZero(argCh); return nullptr; }
-  if (!strcmp(cmd, "zeroclear")) { senseZeroClear(argCh); return nullptr; }
-  if (!strcmp(cmd, "clear")) {
-    senseClearStats(!strcmp(argW, "max") ? SENSE_CLR_MAX : (!strcmp(argW, "avg") ? SENSE_CLR_AVG : SENSE_CLR_ALL));
-    return nullptr;
-  }
   int64_t now = esp_timer_get_time();
   const char* err = nullptr;
-  SenseSnap s;
-  senseCopy(s);
   LOCK();
   if (!strcmp(cmd, "start")) {
     if (eng.state == mg::ST_TRIP) err = "trip";
-    else if (cfg.safe.on && cfg.safe.needProbe && (!s.okC || !s.okF)) err = "probe";
+    else if (cfg.link.on && cfg.link.required && !linkWatch().up) err = "probe";
     else if (!eng.start(now)) err = "state";
   } else if (!strcmp(cmd, "pause")) {
     if (!eng.pause(now)) err = "state";
@@ -355,15 +310,7 @@ static const char* runCmd(const char* cmd, float argHz, float argPw, int argCh, 
     if (!eng.tune(now, hz, pw)) err = "state";
   } else if (!strcmp(cmd, "tripreset")) {
     if (eng.state != mg::ST_TRIP) err = "state";
-    else if (cfg.safe.on && cfg.safe.needReset) {
-      bool tempTrip = eng.trip >= mg::TR_COIL_TEMP && eng.trip <= mg::TR_FET_RATE;
-      bool cool = s.okC && s.okF && (!s.okC || s.tC <= cfg.safe.coilMaxF) && (!s.okF || s.tF <= cfg.safe.fetMaxF);
-      if (tempTrip && !cool) err = "cool";
-      else { eng.tripReset(); prefs.putUChar("trip", 0); }
-    } else {
-      eng.tripReset();
-      prefs.putUChar("trip", 0);
-    }
+    else { eng.tripReset(); prefs.putUChar("trip", 0); }
   } else {
     err = "cmd";
   }
@@ -393,25 +340,21 @@ static void handleConfigPost() {
   mg::Config c;
   bool pinsOk = true;
   if (!mg::cfgFromJson(body.c_str(), body.length(), c, &pinsOk)) { sendJson(400, "{\"ok\":false,\"err\":\"bad json\"}"); return; }
-  bool pinsChanged;
   LOCK();
-  bool running = eng.running();
-  pinsChanged = memcmp(&c.pins, &cfg.pins, sizeof c.pins) != 0;
-  if (pinsChanged && running) {
-    UNLOCK();
-    sendJson(409, "{\"ok\":false,\"err\":\"run\"}");      // never rewire a live coil
-    return;
-  }
-  bool planChanged = !mg::samePlan(c.plan, cfg.plan);
+  const bool running = eng.running();
+  const bool pinsChanged = memcmp(&c.pins, &cfg.pins, sizeof c.pins) != 0;
+  // Rewiring a live coil is refused - but refusing the WHOLE push over it was a trap: a config the
+  // board could not accept stayed different forever, so every later push failed too and the page
+  // could never get a setting through. Everything but the pins is applied either way; only the
+  // re-assignment waits for the coil to stop, and the reply says so.
+  const bool pinsDeferred = pinsChanged && running;
+  if (pinsDeferred) c.pins = cfg.pins;
+  const bool planChanged = !mg::samePlan(c.plan, cfg.plan);
   cfg = c;
   if (planChanged) eng.configure(cfg.plan);     // rebuilding an unchanged plan would strand a live tune
   UNLOCK();
-  if (pinsChanged) applyHardware();
+  if (pinsChanged && !pinsDeferred) applyHardware();
   else {
-    SenseCal cal{cfg.hall.sens5c, cfg.hall.sens5p, cfg.hall.vcc, cfg.hall.ratio,
-                 cfg.therm.beta, cfg.therm.r0k, cfg.therm.rsk, cfg.therm.top};
-    senseSetCal(cal);
-    applyFilt();
   }
   const bool changed = body != cfgRaw;
   if (changed) {
@@ -421,8 +364,9 @@ static void handleConfigPost() {
   }
   lastApiMs = millis();
   if (changed) cfgRev++;                        // an identical push must not make the page re-pull
-  char buf[64];
-  snprintf(buf, sizeof buf, "{\"ok\":true,\"rev\":%lu,\"pins\":%s}", (unsigned long)cfgRev, pinsOk ? "true" : "false");
+  char buf[96];
+  snprintf(buf, sizeof buf, "{\"ok\":true,\"rev\":%lu,\"pins\":%s,\"pinWait\":%s}",
+           (unsigned long)cfgRev, pinsOk ? "true" : "false", pinsDeferred ? "true" : "false");
   sendJson(200, buf);
 }
 
@@ -473,102 +417,11 @@ static int putNum(char* out, size_t cap, bool comma, float v, int dec) {
 
 // us = window length in microseconds (ms is still accepted), ch 0-3 = B center, B perimeter,
 // dB/dt center, dB/dt perimeter, trig=1 = align on a coil rising edge.
-static void handleWave() {
-  lastApiMs = millis();
-  server.sendHeader("Connection", "close");
-  int ch = server.arg("ch").toInt();
-  uint32_t us = server.hasArg("us") ? (uint32_t)server.arg("us").toInt() : (uint32_t)server.arg("ms").toInt() * 1000u;
-  if (us < 200) us = 200;
-  if (us > 10000000) us = 10000000;
-  bool trig = server.arg("trig") == "1";
-  static float mn[240], mx[240];
-  float fs = 0, x0 = 0, dx = 0;
-  bool trigOk = false;
-  int n = senseWave(ch, us, trig, 240, mn, mx, &fs, &x0, &dx, &trigOk);
-  size_t cap = 200 + (size_t)n * 28;
-  char* out = bigBuf(cap);
-  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
-  int p = snprintf(out, cap, "{\"fs\":%.0f,\"us\":%lu,\"ch\":%d,\"n\":%d,\"x0\":%.1f,\"dx\":%.2f,\"trig\":%d,\"mn\":[",
-                   fs, (unsigned long)us, ch, n, x0, dx, trigOk ? 1 : 0);
-  for (int i = 0; i < n; i++) p += putNum(out + p, cap - p, i, mn[i], 1);
-  p += snprintf(out + p, cap - p, "],\"mx\":[");
-  for (int i = 0; i < n; i++) p += putNum(out + p, cap - p, i, mx[i], 1);
-  snprintf(out + p, cap - p, "]}");
-  sendJson(200, out);
-}
-
-static void handleSpec() {
-  lastApiMs = millis();
-  server.sendHeader("Connection", "close");
-  static float bins[256];
-  float df = 0;
-  int n = senseSpec(bins, 256, &df);
-  SenseSnap s;
-  senseCopy(s);
-  size_t cap = 160 + (size_t)n * 13;
-  char* out = bigBuf(cap);
-  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
-  int p = snprintf(out, cap, "{\"df\":%.4f,\"n\":%d,\"pk\":{\"hz\":%.2f,\"amp\":%.2f,\"snr\":%.1f},\"a\":[", df, n, s.pkHz, s.pkAmp, s.pkSnr);
-  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.2f", i ? "," : "", bins[i]);
-  snprintf(out + p, cap - p, "]}");
-  sendJson(200, out);
-}
-
 // win = microseconds folded around the rising edge (0 = the whole period).
-static void handleFold() {
-  lastApiMs = millis();
-  server.sendHeader("Connection", "close");
-  uint32_t win = (uint32_t)server.arg("win").toInt();
-  static float c[240], pp[240];
-  uint32_t per = 0, on = 0, cyc = 0;
-  float w = 0, pre = 0;
-  int filled = 0;
-  int n = senseFold(win, c, pp, 240, &per, &on, &cyc, &w, &pre, &filled);
-  size_t cap = 240 + (size_t)n * 28;
-  char* out = bigBuf(cap);
-  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
-  int p = snprintf(out, cap, "{\"per\":%lu,\"on\":%lu,\"cyc\":%lu,\"n\":%d,\"win\":%.1f,\"pre\":%.1f,\"hit\":%d,\"run\":%d,\"b\":[",
-                   (unsigned long)per, (unsigned long)on, (unsigned long)cyc, n, w, pre, filled, coilRunning() ? 1 : 0);
-  for (int i = 0; i < n; i++) p += putNum(out + p, cap - p, i, c[i], 1);
-  p += snprintf(out + p, cap - p, "],\"p\":[");
-  for (int i = 0; i < n; i++) p += putNum(out + p, cap - p, i, pp[i], 1);
-  snprintf(out + p, cap - p, "]}");
-  sendJson(200, out);
-}
-
 // Live stream for the realtime chart: from = the "next" the previous reply gave. 8 numbers per
 // bucket: B center min/max, B perimeter min/max, dB/dt center min/max, dB/dt perimeter min/max.
 // st=1 also carries the whole /api/state object as "st", so on the Measure tab one request does
 // the work of two and the stream can be polled as often as the state is.
-static void handleLive() {
-  lastApiMs = millis();
-  server.sendHeader("Connection", "close");
-  uint32_t from = (uint32_t)strtoul(server.arg("from").c_str(), nullptr, 10);
-  int maxN = server.hasArg("max") ? server.arg("max").toInt() : 200;
-  if (maxN < 1) maxN = 1;
-  if (maxN > 240) maxN = 240;
-  static float* buf = nullptr;                    // 7.7 kB: PSRAM when there is some, and only once asked for
-  if (!buf) buf = (float*)heap_caps_malloc(240 * 8 * sizeof(float), MALLOC_CAP_SPIRAM);
-  if (!buf) buf = (float*)malloc(240 * 8 * sizeof(float));
-  if (!buf) { sendJson(500, "{\"ok\":false}"); return; }
-  uint32_t start = 0;
-  float dt = 0;
-  int n = senseLive(from, maxN, buf, &start, &dt);
-  static char st[1500];
-  int stLen = 0;
-  if (server.arg("st") == "1") stLen = stateJson(st, sizeof st);
-  if (stLen < 0) stLen = 0;
-  size_t cap = 200 + (size_t)stLen + (size_t)n * 8 * 14;
-  char* out = bigBuf(cap);
-  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
-  int p = snprintf(out, cap, "{%s%s%s\"start\":%lu,\"next\":%lu,\"dt\":%.4f,\"n\":%d,\"d\":[",
-                   stLen ? "\"st\":" : "", stLen ? st : "", stLen ? "," : "",
-                   (unsigned long)start, (unsigned long)(start + (uint32_t)n), dt, n);
-  for (int i = 0; i < n * 8; i++) p += putNum(out + p, cap - p, i, buf[i], 1);
-  snprintf(out + p, cap - p, "]}");
-  sendJson(200, out);
-}
-
 // ---- saved setups -------------------------------------------------------------------------------------------------
 static void handlePresetsGet() {
   server.sendHeader("Cache-Control", "no-store");
@@ -592,7 +445,6 @@ static void handlePresetsPost() {
   if (w != n) { LittleFS.remove("/presets.tmp"); sendJson(500, "{\"ok\":false}"); return; }
   LittleFS.remove("/presets.json");
   LittleFS.rename("/presets.tmp", "/presets.json");
-  senseBounce();
   lastApiMs = millis();
   sendJson(200, "{\"ok\":true}");
 }
@@ -712,7 +564,6 @@ static bool ghFetch(WiFiClientSecure& cl, HTTPClient& http, String url, const St
 static void runWebUpdate() {
   if (cfgDirty) cfgSaveNow();
   coilOff();
-  senseHold(true);
   String ssid = updSsid(), pass = updPass();
   String repo = prefs.getString("wRepo", GH_REPO_DEFAULT), tok = prefs.getString("wTok", "");
   prefs.putString("wFrom", FW_VERSION);
@@ -826,7 +677,6 @@ static void handleUpdateDone() {
   sendJson(ok ? 200 : 500, ok ? "{\"ok\":true}" : "{\"ok\":false}");
   if (ok) rebootAtMs = millis() + 800;
   otaBusy = false;
-  if (!ok) senseHold(false);
 }
 
 static void handleUpdateData() {
@@ -837,7 +687,6 @@ static void handleUpdateData() {
     LOCK();
     if (eng.state == mg::ST_RUN) eng.pause(esp_timer_get_time());
     UNLOCK();
-    senseHold(true);
     Serial.printf("HTTP update: %s\n", up.filename.c_str());
     if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) Update.printError(Serial);
   } else if (up.status == UPLOAD_FILE_WRITE) {
@@ -848,7 +697,6 @@ static void handleUpdateData() {
   } else if (up.status == UPLOAD_FILE_ABORTED) {
     Update.abort();
     otaBusy = false;
-    senseHold(false);
   }
 }
 
@@ -1000,7 +848,6 @@ static void toAp(const char* why) {
   apWhy = why;
   startAp();
   gotIpFlag = false;
-  senseBounce();
 }
 
 // On a local network: ask the driver to reconnect when the link drops, and if the network simply is
@@ -1015,7 +862,7 @@ static void staWatch() {
   if (WiFi.status() == WL_CONNECTED) { downSince = 0; return; }
   if (!downSince) { downSince = now ? now : 1; lastTry = now; return; }
   if ((uint32_t)(now - downSince) > STA_LOST_MS) { downSince = 0; toAp("gone"); return; }
-  if ((uint32_t)(now - lastTry) > 8000) { WiFi.reconnect(); senseBounce(); lastTry = now; }
+  if ((uint32_t)(now - lastTry) > 8000) { WiFi.reconnect(); lastTry = now; }
 }
 
 static void mdnsPoke() {
@@ -1038,13 +885,15 @@ static void startAp() {
 }
 
 // ---- safety: runs every loop pass -----------------------------------------------------------------------------------
-static void batUpdate(const SenseSnap& s, uint32_t ms) {
-  if (!cfg.bat.on || !s.batOk) {
+static void batUpdate(uint32_t ms) {
+  const float pinV = cfg.bat.on ? batReadV() : NAN;
+  batOk = !isnan(pinV);
+  if (!batOk) {
     batPackV = NAN; batSoc = NAN; batAmps = 0.f; batSecs = -1.f;
     batTrend.reset();
     return;
   }
-  batPackV = mg::battPackV(s.batV, cfg.bat.rTopK, cfg.bat.rBotK, cfg.bat.adcLoadK);
+  batPackV = mg::battPackV(pinV, cfg.bat.rTopK, cfg.bat.rBotK, cfg.bat.adcLoadK);
   // Only compensate for IR sag while the coil is actually drawing; at rest the pack reads its own
   // open-circuit voltage and adding anything back would overstate the charge.
   const float loadA = coilRunning() ? cfg.bat.loadA : 0.f;
@@ -1054,6 +903,42 @@ static void batUpdate(const SenseSnap& s, uint32_t ms) {
   batSecs = batTrend.secondsLeft(batSoc, cfg.bat.floorSoc, BAT_MIN_SPAN_MS);
 }
 
+
+// ---- battery ADC -------------------------------------------------------------------------------
+// One slow analog channel does not need a DMA scan. Median of several averaged groups, because the
+// S3's SAR shares silicon with the radio and throws the occasional wild sample that a plain mean
+// would carry straight into the gauge.
+static esp_adc_cal_characteristics_t batCal;
+static bool batCalOk = false;
+static int batChan = -1;
+
+static void batBegin(int gpio) {
+  batChan = (gpio >= 1 && gpio <= 10) ? gpio - 1 : -1;
+  if (batChan < 0) return;
+  if (!batCalOk) {
+    esp_adc_cal_characterize(ADC_UNIT_1, ADC_ATTEN_DB_11, ADC_WIDTH_BIT_12, 1100, &batCal);
+    batCalOk = true;
+  }
+  adc1_config_width(ADC_WIDTH_BIT_12);
+  adc1_config_channel_atten((adc1_channel_t)batChan, ADC_ATTEN_DB_11);
+}
+
+static float batReadV() {
+  if (batChan < 0 || !batCalOk) return NAN;
+  uint32_t g[5];
+  for (int i = 0; i < 5; i++) {
+    uint32_t sum = 0;
+    for (int k = 0; k < 8; k++) sum += (uint32_t)adc1_get_raw((adc1_channel_t)batChan);
+    g[i] = sum / 8;
+  }
+  for (int i = 1; i < 5; i++) {                      // insertion sort, five elements
+    uint32_t v = g[i];
+    int j = i - 1;
+    while (j >= 0 && g[j] > v) { g[j + 1] = g[j]; j--; }
+    g[j + 1] = v;
+  }
+  return esp_adc_cal_raw_to_voltage(g[2], &batCal) / 1000.f;
+}
 
 static void tripTo(mg::TripCode code) {
   coilOff();
@@ -1069,44 +954,11 @@ static void tripTo(mg::TripCode code) {
 // there is nothing to recover from), and only on a sensor with a stored zero: an un-zeroed 49E can
 // sit a few hundred gauss off on its quiescent output alone, which would look exactly like a magnet.
 // The zero lives in NVS, so this is a one-time step and the page says when it is missing.
-static bool magArmed(const SenseSnap& s) {
-  return radioSta && cfg.safe.magAp && (s.zeroed0 || s.zeroed1);
-}
-
 // Magnet escape hatch. A steady field held on a zeroed hall sensor past the configured threshold and
 // hold time, while the board is on a local network, saves "access point" as the wanted mode and
 // restarts. The field has to stay above the threshold the whole time: a pulse train from the coil
 // itself drops back towards zero between pulses, so running a treatment does not trip it, and the
 // coil is parked before the restart either way.
-static void magWatch(const SenseSnap& s, uint32_t ms) {
-  static uint32_t lastMs = 0;
-  uint32_t dt = lastMs ? ms - lastMs : 0;
-  lastMs = ms;
-  // The coil's own field is not a magnet. At low duty the unfiltered trace falls back between
-  // pulses, but a wide pulse keeps it up and every look lands over the threshold - which would
-  // reboot the board mid-treatment. Only watch while the coil is parked.
-  if (!magArmed(s) || coilRunning() || otaBusy || updPhase || rebootAtMs) { magHoldMs = 0; magPeak = 0; return; }
-  float b = 0;                                    // only channels with a stored zero are believed
-  // the unfiltered field: a band-pass high-pass would take a held magnet's steady field out entirely
-  if (s.zeroed0 && fabsf(s.br0) > b) b = fabsf(s.br0);
-  if (s.zeroed1 && fabsf(s.br1) > b) b = fabsf(s.br1);
-  if (b < cfg.safe.magUt) { magHoldMs = 0; magPeak = 0; return; }
-  if (b > magPeak) magPeak = b;
-  if (dt > 1000) dt = 1000;                       // a long gap (a stalled loop) must not count as held time
-  magHoldMs += dt;
-  if (magHoldMs < (uint32_t)(cfg.safe.magSec * 1000.f)) return;
-  Serial.printf("magnet held %.0f uT for %.1f s: rebooting into the access point\n", magPeak, cfg.safe.magSec);
-  coilOff();
-  LOCK();
-  if (eng.state == mg::ST_RUN) eng.pause(esp_timer_get_time());
-  UNLOCK();
-  prefs.putString("wMode", "ap");
-  prefs.putUChar("magBoot", 1);
-  if (cfgDirty) cfgSaveNow();
-  delay(150);
-  ESP.restart();
-}
-
 static void safetyAndDrive() {
   static uint32_t safeAt = 0;
   int64_t now = esp_timer_get_time();
@@ -1146,23 +998,21 @@ static void safetyAndDrive() {
   if ((uint32_t)(ms - safeAt) < 250) return;
   uint32_t dtSafe = safeAt ? (uint32_t)(ms - safeAt) : 250;
   safeAt = ms;
-  senseCopy(snapCache);
-  batUpdate(snapCache, ms);          // before the early returns below: the gauge runs at idle too
+  batUpdate(ms);
   if (cfg.link.on) {
     linkWatchStep(ms, (uint32_t)(cfg.link.lostSec * 1000.f));
     if (linkTakeTelem(rxTelem)) rxHave = true;
-    if (linkWatch().restarted) rxHave = false;   // its rate history restarted with it
-    // tell the probe what the coil is doing, so it can label what it records
+    if (linkWatch().restarted) rxHave = false;
     static uint32_t txAt = 0;
-    if ((uint32_t)(ms - txAt) >= 500) {
+    if ((uint32_t)(ms - txAt) >= 500) {       // tell the probe what the coil is doing
       txAt = ms;
       mg::LinkState st = {};
-      int64_t now = esp_timer_get_time();
+      int64_t now2 = esp_timer_get_time();
       LOCK();
       st.state = (uint8_t)eng.state;
-      double el = eng.elapsed(now);
-      int wi = eng.windowAt(el);
-      st.stage = wi >= 0 ? (uint8_t)eng.win[wi].stage : 0xFF;
+      double el = eng.elapsed(now2);
+      int wi2 = eng.windowAt(el);
+      st.stage = wi2 >= 0 ? (uint8_t)eng.win[wi2].stage : 0xFF;
       st.elapsed = (float)el;
       st.total = (float)eng.total;
       UNLOCK();
@@ -1172,50 +1022,8 @@ static void safetyAndDrive() {
       linkSendState(st);
     }
   }
-  magWatch(snapCache, ms);
-  LOCK();
-  bool running = eng.state == mg::ST_RUN;
-  UNLOCK();
-  if (!cfg.safe.on || !running) { safeGate.reset(); return; }
-  const SenseSnap& s = snapCache;
-
-  // A required link that has gone quiet is not a probe reading "safe" - it is no reading at all,
-  // and the coil has to stop. This is deliberately checked before the thermal gate, so the page
-  // can say "the probe stopped answering" rather than blaming a temperature nobody measured.
-  if (cfg.link.on && cfg.link.required && !linkWatch().up) {
-    Serial.println("safety: the measurement probe went quiet");
-    safeGate.reset();
-    tripTo(mg::TR_LINK);
-    return;
-  }
-
-  // Temperatures come from whichever sources are real: the probe's when the link is up, this
-  // board's own if any are still fitted. Both are held to the same limits, and the hotter of the
-  // two wins, so adding a source can only ever make the gate stricter.
-  const bool remote = cfg.link.on && linkWatch().up && rxHave;
-  const bool rC = remote && (rxTelem.flags & mg::LF_COIL_T);
-  const bool rF = remote && (rxTelem.flags & mg::LF_FET_T);
-  mg::SafetyIn in{s.okC || rC, s.okF || rF, s.tC, s.tF, s.dtdtC, s.dtdtF};
-  if (rC) {
-    in.tC = s.okC ? fmaxf(s.tC, rxTelem.tCoilF) : rxTelem.tCoilF;
-    const float rr = (rxTelem.flags & mg::LF_COIL_R) ? rxTelem.dtdtCoilF : 0.f;
-    in.dtdtC = s.okC ? fmaxf(s.dtdtC, rr) : rr;
-  }
-  if (rF) {
-    in.tF = s.okF ? fmaxf(s.tF, rxTelem.tFetF) : rxTelem.tFetF;
-    const float rr = (rxTelem.flags & mg::LF_FET_R) ? rxTelem.dtdtFetF : 0.f;
-    in.dtdtF = s.okF ? fmaxf(s.dtdtF, rr) : rr;
-  }
-  mg::SafetyLim lim{cfg.safe.coilMaxF, cfg.safe.fetMaxF, cfg.safe.coilRateF, cfg.safe.fetRateF, cfg.safe.needProbe};
-  mg::TripCode tc = safeGate.step(in, lim, dtSafe);
-  if (tc != mg::TR_NONE) {
-    Serial.printf("safety: trip %d  coil %.1fF ok%d %.1fF/min  fet %.1fF ok%d %.1fF/min  (probe %s)\n",
-                  (int)tc, in.tC, in.okC ? 1 : 0, in.dtdtC, in.tF, in.okF ? 1 : 0, in.dtdtF,
-                  remote ? "up" : "down");
-    safeGate.reset();
-    tripTo(tc);
-  }
 }
+
 
 // ---- setup / loop -----------------------------------------------------------------------------------------------------
 static const char* resetName(esp_reset_reason_t r) {
@@ -1264,13 +1072,12 @@ void setup() {
   ledsApply(cfg.pins);
   coilInit(cfg.pins.drive);
 
-  // a latched trip survives the reboot; the page explains and offers the reset
+  // A stuck drive pin is the one fault firmware can cause on its own, so that latch survives the
+  // reboot and the page offers the reset. Nothing else trips here any more.
   uint8_t latched = prefs.getUChar("trip", 0);
-  if (latched && cfg.safe.on && cfg.safe.needReset) {
+  if (latched) {
     eng.state = mg::ST_TRIP;
     eng.trip = (mg::TripCode)latched;
-  } else if (latched) {
-    prefs.putUChar("trip", 0);
   }
 
   xTaskCreatePinnedToCore(ledTask, "led", 6144, nullptr, 5, &ledTaskHandle, 1);
@@ -1291,7 +1098,7 @@ void setup() {
   else if (MDNS.begin(HOST_NAME)) MDNS.addService("http", "tcp", 80);
   if (cfg.link.on) linkBegin(LINK_ROLE_CONTROL);   // after Wi-Fi: ESP-NOW uses its channel
   mdnsPokeAt = millis() + MDNS_POKE_MS;
-  applySense();
+  batBegin(cfg.pins.bat);
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/app", HTTP_GET, handleRoot);
@@ -1309,10 +1116,6 @@ void setup() {
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.on("/api/config", HTTP_GET, handleConfigGet);
   server.on("/api/config", HTTP_POST, handleConfigPost);
-  server.on("/api/wave", HTTP_GET, handleWave);
-  server.on("/api/spec", HTTP_GET, handleSpec);
-  server.on("/api/fold", HTTP_GET, handleFold);
-  server.on("/api/live", HTTP_GET, handleLive);
   server.on("/api/reboot", HTTP_POST, handleReboot);
   server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateData);
   server.onNotFound(handleNotFound);
@@ -1320,9 +1123,9 @@ void setup() {
 
   ArduinoOTA.setHostname(HOST_NAME);
   ArduinoOTA.setPort(OTA_PORT);
-  ArduinoOTA.onStart([]() { otaBusy = true; coilOff(); senseHold(true); Serial.println("OTA start"); });
+  ArduinoOTA.onStart([]() { otaBusy = true; coilOff(); Serial.println("OTA start"); });
   ArduinoOTA.onEnd([]() { Serial.println("OTA end"); });
-  ArduinoOTA.onError([](ota_error_t e) { otaBusy = false; senseHold(false); Serial.printf("OTA error %u\n", (unsigned)e); });
+  ArduinoOTA.onError([](ota_error_t e) { otaBusy = false; Serial.printf("OTA error %u\n", (unsigned)e); });
   ArduinoOTA.begin();
 
   Serial.printf("Magneto %s  reset: %s  brown-outs: %lu  free heap %lu  psram %lu\n", FW_VERSION, rstName,
@@ -1338,7 +1141,7 @@ void loop() {
   staWatch();
   safetyAndDrive();
   if (radioSta && (gotIpFlag || (int32_t)(millis() - mdnsPokeAt) >= 0)) {
-    if (gotIpFlag) senseBounce();
+
     gotIpFlag = false;
     mdnsPokeAt = millis() + MDNS_POKE_MS;
     mdnsPoke();
@@ -1347,7 +1150,6 @@ void loop() {
   // Settings live in RAM and are served from there, so waiting for the coil to stop costs nothing
   // the page can see - and it keeps a flash write out of a running treatment entirely.
   if (cfgDirty && millis() - cfgDirtyAt > 2000 && !coilRunning()) cfgSaveNow();
-  if (senseBounceDue && !coilRunning()) { senseBounceDue = false; senseBounce(); }
   if (rebootAtMs && (int32_t)(millis() - rebootAtMs) >= 0) {
     if (cfgDirty) cfgSaveNow();
     coilOff();

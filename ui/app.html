@@ -322,7 +322,6 @@ details.fold>div{padding-bottom:11px}
 <div class="tabs" id="tabs">
   <button data-tab="treat" class="on">Treat</button>
   <button data-tab="coil">Coil</button>
-  <button data-tab="measure">Measure</button>
   <button data-tab="set">Settings</button>
 </div>
 
@@ -387,15 +386,9 @@ details.fold>div{padding-bottom:11px}
   </div>
 
   <div class="card">
-    <h2>Live</h2>
-    <div class="tiles" id="liveTiles">
-      <div class="tile"><div class="l">|B| center</div><div class="v mono" id="lvB0">—</div><div class="s" id="lvB0s"></div></div>
-      <div class="tile"><div class="l">dB/dt peak center</div><div class="v mono" id="lvDb">—</div><div class="s" id="lvDbS">since clear</div></div>
-      <div class="tile"><div class="l">B at depth</div><div class="v mono" id="lvBd">—</div><div class="s" id="lvBdS">est · model × meas</div></div>
-      <div class="tile"><div class="l">Measured freq</div><div class="v mono" id="lvF">—</div><div class="s" id="lvFs"></div></div>
-      <div class="tile" id="tileTc"><div class="l">Coil temp</div><div class="v mono" id="lvTc">—</div><div class="s" id="lvTcS"></div></div>
-      <div class="tile" id="tileTf"><div class="l">MOSFET temp</div><div class="v mono" id="lvTf">—</div><div class="s" id="lvTfS"></div></div>
-    </div>
+    <h2>Live <span class="sp"></span><span class="small mut" id="liveSrc"></span></h2>
+    <div class="tiles" id="liveTiles"></div>
+    <div class="note small mt8" id="liveNote"></div>
   </div>
 </div>
 
@@ -558,175 +551,6 @@ details.fold>div{padding-bottom:11px}
 </div>
 
 <!-- ================= MEASURE ================= -->
-<div class="tabpanel" id="tab-measure">
-<div class="cgrid two">
-<div>
-  <div class="card">
-    <h2>Field <span class="sp"></span><span class="pill hide" id="clipPill"><span class="dot"></span>clipping</span></h2>
-    <div class="tiles">
-      <div class="tile"><div class="l">|B| center</div><div class="v mono" id="mB0">—</div><div class="s" id="mB0s"></div></div>
-      <div class="tile"><div class="l">|B| perimeter</div><div class="v mono" id="mB1">—</div><div class="s" id="mB1s"></div></div>
-      <div class="tile"><div class="l">dB/dt center</div><div class="v mono" id="mDb">—</div><div class="s">live</div></div>
-      <div class="tile"><div class="l">dB/dt perimeter</div><div class="v mono" id="mDb1">—</div><div class="s">live</div></div>
-      <div class="tile"><div class="l">Measured freq</div><div class="v mono" id="mF">—</div><div class="s" id="mFs"></div></div>
-    </div>
-    <div class="chips mt8">
-      <button class="chip" id="zero0">Zero center</button>
-      <button class="chip" id="zero1">Zero perimeter</button>
-      <button class="chip" id="zeroBoth">Zero both</button>
-      <button class="chip" id="zeroClr">Clear zero</button>
-    </div>
-    <div class="small mut mt8" id="zeroInfo"></div>
-  </div>
-
-  <div class="card">
-    <h2>Since clear <span class="sp"></span><span class="small mut mono" id="statWin"></span></h2>
-    <div class="tiles">
-      <div class="tile"><div class="l">|B| max center</div><div class="v mono" id="sMax0">—</div><div class="s" id="sMax0d"></div></div>
-      <div class="tile"><div class="l">|B| max perim</div><div class="v mono" id="sMax1">—</div></div>
-      <div class="tile"><div class="l">dB/dt max center</div><div class="v mono" id="sDbm">—</div><div class="s" id="sDbmD"></div></div>
-      <div class="tile"><div class="l">dB/dt max perim</div><div class="v mono" id="sDbm1">—</div><div class="s" id="sDbm1D"></div></div>
-      <div class="tile"><div class="l">B mean center</div><div class="v mono" id="sAvg0">—</div><div class="s" id="sAvg0d"></div></div>
-      <div class="tile"><div class="l">B mean perim</div><div class="v mono" id="sAvg1">—</div></div>
-      <div class="tile"><div class="l">B RMS center</div><div class="v mono" id="sRms">—</div></div>
-    </div>
-    <div class="chips mt8">
-      <button class="chip" id="clrMax">Clear peaks</button>
-      <button class="chip" id="clrAvg">Clear averages</button>
-      <button class="chip" id="clrAll">Clear all</button>
-    </div>
-    <div class="small mut mt8">“at depth” values are the measured numbers carried to the target depth through the
-      coil model, scaled to the center sensor.</div>
-  </div>
-
-  <div class="card">
-    <h2>Thermal <span class="sp"></span><span class="small mut mono" id="thSpanTxt">last 10 min</span></h2>
-    <div class="tiles">
-      <div class="tile" id="mTileTc"><div class="l">Coil face</div><div class="v mono" id="mTc">—</div><div class="s" id="mTcS"></div></div>
-      <div class="tile" id="mTileTf"><div class="l">MOSFET</div><div class="v mono" id="mTf">—</div><div class="s" id="mTfS"></div></div>
-      <div class="tile"><div class="l">Coil limit</div><div class="v mono" id="mTcLim">—</div><div class="s" id="mTcHead"></div></div>
-      <div class="tile"><div class="l">MOSFET limit</div><div class="v mono" id="mTfLim">—</div><div class="s" id="mTfHead"></div></div>
-    </div>
-    <div class="ch h200 mt8"><canvas id="chTherm"></canvas><div class="cap" id="thermCap">coil (blue) · MOSFET (teal) · limits dashed</div></div>
-  </div>
-
-  <div class="card">
-    <h2>Field across the face</h2>
-    <div class="ch h200"><canvas id="chFace"></canvas><div class="cap">model scaled to both sensors · face and depth</div></div>
-    <div class="kv"><span class="mut">Model ↔ sensors agreement</span><b id="fitTxt">—</b></div>
-  </div>
-</div>
-
-<div>
-  <div class="card">
-    <h2>Realtime <span class="sp"></span><span class="small mut mono" id="rtInfo"></span></h2>
-    <div class="chbar">
-      <span class="zoom"><span class="small mut">Scroll</span>
-        <select class="txt" id="rtSpan">
-          <option value="1">1 s / screen</option><option value="2">2 s / screen</option>
-          <option value="5" selected>5 s / screen</option><option value="10">10 s / screen</option>
-          <option value="20">20 s / screen</option><option value="30">30 s / screen</option>
-        </select></span>
-      <div class="sp"></div>
-      <button class="btn sm" id="rtPause">Pause</button>
-    </div>
-    <div class="lg" id="rtLg"></div>
-    <div class="ch h300"><canvas id="chRt"></canvas></div>
-    <div class="small mut mt8">Top: |B| in µT. Bottom: dB/dt in mT/s. Solid = measured at the sensor on the coil face;
-      dashed = the same signal carried to the target depth through the coil model (center on axis, perimeter
-      under the perimeter sensor). Each column is the min-max of the samples behind it, so pulses show as spikes
-      at any scroll speed. Tap a series to show or hide it.</div>
-  </div>
-
-  <div class="card">
-    <h2>Signal filtering</h2>
-    <div class="row"><div class="lbl">Smoothing<span class="small mut">settles the live field and dB/dt readouts - heavier
-      settles slower and can round off a sharp real peak</span></div>
-      <div class="seg" id="filtMode">
-        <button data-m="0" class="on">Raw</button>
-        <button data-m="1">Light</button>
-        <button data-m="2">Medium</button>
-        <button data-m="3">Heavy</button>
-      </div></div>
-    <div class="row"><div class="lbl">Mains hum notch<span class="small mut">narrow filter at the mains frequency,
-      applied to the signal itself before anything else sees it</span></div>
-      <span class="switch"><input type="checkbox" id="filtNotch"><i></i></span></div>
-    <div class="row hide" id="rowNotchHz"><div class="lbl">Mains frequency</div>
-      <div class="seg" id="filtNotchHz"><button data-hz="60" class="on">60 Hz</button><button data-hz="50">50 Hz</button></div></div>
-    <div class="row"><div class="lbl">Spectrum averaging<span class="small mut">blends the FFT across frames to pull a
-      tone out of noise, without slowing the measured-frequency readout itself</span></div>
-      <div class="seg" id="filtSpecAvg">
-        <button data-a="0" class="on">Off</button>
-        <button data-a="1">Low</button>
-        <button data-a="2">Med</button>
-        <button data-a="3">High</button>
-        <button data-a="4">Max</button>
-      </div></div>
-    <div class="row"><div class="lbl">Band-pass: high-pass<span class="small mut">removes slow drift and the static
-      offset below this frequency (blank = off). Note: it also takes out a pulse train's own DC level</span></div>
-      <input class="num" id="filtHp" type="number" inputmode="decimal" min="0" max="4000" step="any" placeholder="off"> <span class="small mut">Hz</span></div>
-    <div class="row"><div class="lbl">Band-pass: low-pass<span class="small mut">removes noise above this frequency
-      (blank = off). Below ~2 kHz it also rounds off the pulse edges</span></div>
-      <input class="num" id="filtLp" type="number" inputmode="decimal" min="0" max="4500" step="any" placeholder="off"> <span class="small mut">Hz</span></div>
-    <div class="small mut" id="filtBandInfo"></div>
-    <div class="note small">The notch and the band-pass clean the signal itself - the realtime chart, scope, pulse
-      shape, spectrum and every stat below all see the result (the magnet recovery watch does not). Smoothing only settles the two live tiles (and the dB/dt peak stat); the scope,
-      the |B| peak/average/RMS stats and the FFT keep seeing the signal exactly as measured, so Raw always shows
-      what the sensor is actually reporting.</div>
-  </div>
-
-  <div class="card">
-    <h2>Scope</h2>
-    <div class="chbar">
-      <div class="seg" id="scopeSrc">
-        <button data-ch="0" class="on">B center</button>
-        <button data-ch="1">B perim</button>
-        <button data-ch="2">dB/dt center</button>
-        <button data-ch="3">dB/dt perim</button>
-      </div>
-    </div>
-    <div class="chbar">
-      <span class="zoom"><span class="small mut">Time / screen</span>
-        <button class="btn sm" id="scopeOut" title="Zoom out">−</button>
-        <select class="txt" id="scopeSpan"></select>
-        <button class="btn sm" id="scopeIn" title="Zoom in">+</button></span>
-      <label class="flex small mut">trigger on pulse <span class="switch"><input type="checkbox" id="scopeTrig" checked><i></i></span></label>
-      <div class="sp"></div>
-      <button class="btn sm" id="scopeHold">Hold</button>
-    </div>
-    <div class="ch h240"><canvas id="chScope"></canvas><div class="cap" id="scopeCap"></div></div>
-    <div class="small mut mt8">Each point is one real sample (one every ~100 µs per sensor), so below a few ms per screen
-      the trace is the samples themselves. Triggered, the window lines up on a coil rising edge (time 0, 10% shown
-      before it). For the shape of a pulse at microsecond resolution use Pulse shape below.</div>
-  </div>
-
-  <div class="card">
-    <h2>Pulse shape</h2>
-    <div class="chbar">
-      <span class="zoom"><span class="small mut">Window</span>
-        <button class="btn sm" id="foldOut" title="Zoom out">−</button>
-        <select class="txt" id="foldWin"></select>
-        <button class="btn sm" id="foldIn" title="Zoom in">+</button></span>
-    </div>
-    <div class="lg" id="foldLg"></div>
-    <div class="ch h240"><canvas id="chFold"></canvas><div class="cap" id="foldCap"></div></div>
-    <div class="small mut mt8">The measured field folded over many pulse cycles against the coil's own edge times
-      (equivalent-time sampling, like a sampling scope): every cycle the samples land at slightly different
-      points of the pulse, so 240 bins fill in at a resolution far finer than the ~100 µs sample spacing - 2 µs per
-      bin at a 480 µs window. Time 0 is the rising edge. Dashed: the RL circuit model scaled to the measured
-      amplitude. A new window or a new pulse setting starts the fold over.</div>
-  </div>
-
-  <div class="card">
-    <h2>Spectrum</h2>
-    <div class="small mut mb8">FFT of the center field, 0-300 Hz - the source of the measured-frequency readout
-      shown on Treat and in the Field tiles above. The box under the chart reports the peak once one is found.</div>
-    <div class="ch h200"><canvas id="chSpec"></canvas><div class="cap" id="specCap"></div></div>
-  </div>
-</div>
-</div>
-</div>
-
 <!-- ================= SETTINGS ================= -->
 <div class="tabpanel" id="tab-set">
 <div class="cgrid two">
@@ -741,51 +565,7 @@ details.fold>div{padding-bottom:11px}
     <div id="updBody"></div>
   </div>
 
-  <div class="card">
-    <h2>Safety</h2>
-    <div class="row"><div class="lbl">Temperature unit</div>
-      <div class="seg" id="unitSeg"><button data-u="F" class="on">°F</button><button data-u="C">°C</button></div></div>
-    <div class="row"><div class="lbl">Coil max <span class="small mut" id="safeU1"></span></div>
-      <input class="num" id="s_coilMax" type="number" step="1"></div>
-    <div class="row"><div class="lbl">MOSFET max <span class="small mut" id="safeU2"></span></div>
-      <input class="num" id="s_fetMax" type="number" step="1"></div>
-    <div class="row"><div class="lbl">Coil rise limit <span class="small mut" id="safeU3"></span></div>
-      <input class="num" id="s_coilRate" type="number" step="1"></div>
-    <div class="row"><div class="lbl">MOSFET rise limit <span class="small mut" id="safeU4"></span></div>
-      <input class="num" id="s_fetRate" type="number" step="1"></div>
-    <div class="row"><div class="lbl">Thermal shutoff<span class="small mut">trips the coil off at a limit</span></div>
-      <span class="switch"><input type="checkbox" id="s_on"><i></i></span></div>
-    <div class="row"><div class="lbl">Require reset after a trip</div>
-      <span class="switch"><input type="checkbox" id="s_needReset"><i></i></span></div>
-    <div class="row"><div class="lbl">Require both probes to start</div>
-      <span class="switch"><input type="checkbox" id="s_needProbe"><i></i></span></div>
-    <div class="note bad hide" id="bypassNote">Thermal shutoff is OFF. The coil will not stop itself on
-      temperature - watch it yourself.</div>
-    <h2 class="mt8">Magnet recovery</h2>
-    <div class="row"><div class="lbl">Magnet reboots into its own Wi-Fi<span class="small mut">armed only while the
-      device is on a local network</span></div>
-      <span class="switch"><input type="checkbox" id="s_magAp"><i></i></span></div>
-    <div class="row"><div class="lbl">Field threshold <span class="small mut">µT on a zeroed hall sensor</span></div>
-      <input class="num" id="s_magUt" type="number" min="200" max="100000" step="100"></div>
-    <div class="row"><div class="lbl">Hold for <span class="small mut">seconds</span></div>
-      <input class="num" id="s_magSec" type="number" min="1" max="60" step="1"></div>
-    <div class="note small" id="magNote">Hold a magnet against a hall sensor for this long and the device saves
-      “own access point” as its mode and restarts, so you can always reach it at http://192.168.4.1 even when the
-      network it was on has moved, changed its password or gone. The field has to stay above the threshold the whole
-      time, so the coil's own pulses - which fall back towards zero between pulses - do not trigger it. Turn Local
-      Wi-Fi back on under Connection when you want it to rejoin.</div>
-    <div class="note small warn hide" id="magZeroNote">Zero the hall sensors first. Until a sensor has a stored zero
-      its own offset can look like a magnet, so only zeroed sensors are watched. Use <b>Zero both</b> on the Measure
-      tab with no magnet near the coil - it is stored and survives a reboot.</div>
-    <div class="kv"><span class="mut">Field now</span><b id="magNow">—</b></div>
-    <div class="flex mt8">
-      <button class="btn sm" id="safeSaveDef">Save as my defaults</button>
-      <button class="btn sm ghost" id="safeLoadDef">Restore my defaults</button>
-      <button class="btn sm ghost" id="safeFactory">Factory values</button>
-    </div>
-  </div>
-
-  <div class="card">
+    <div class="card">
     <h2>Status LEDs</h2>
     <div class="row"><div class="lbl">While running</div>
       <select class="txt" id="l_mode" style="max-width:200px">
@@ -796,10 +576,9 @@ details.fold>div{padding-bottom:11px}
     <div class="row" id="rowLedCol"><div class="lbl">Color</div><input type="color" id="l_col"></div>
     <div class="row hide" id="rowLedSrc"><div class="lbl">Feedback source</div>
       <select class="txt" id="l_src" style="max-width:200px">
-        <option value="0">Coil temperature</option>
-        <option value="1">MOSFET temperature</option>
-        <option value="2">|B| average</option>
-        <option value="3">dB/dt max</option>
+        <option value="0">Battery charge</option>
+        <option value="1">Probe: coil temperature</option>
+        <option value="2">Probe: |B|</option>
       </select></div>
     <div class="row hide" id="rowLedRange"><div class="lbl">Blue ↔ red range</div>
       <input class="num" id="l_min" type="number" step="1"> <span class="mut">to</span>
@@ -813,26 +592,7 @@ details.fold>div{padding-bottom:11px}
 </div>
 
 <div>
-  <div class="card">
-    <h2>Sensors</h2>
-    <div class="row"><div class="lbl">Center hall sensitivity<span class="small mut">49E ≈ 1.4 mV/G at 5 V</span></div>
-      <input class="num" id="h_sc" type="number" min="0.1" step="0.05"> <span class="small mut">mV/G</span></div>
-    <div class="row"><div class="lbl">Perimeter hall sensitivity</div>
-      <input class="num" id="h_sp" type="number" min="0.1" step="0.05"> <span class="small mut">mV/G</span></div>
-    <div class="row"><div class="lbl">Hall supply</div>
-      <input class="num" id="h_vcc" type="number" min="2.5" max="5.5" step="0.1"> <span class="small mut">V</span></div>
-    <div class="row"><div class="lbl">Ratiometric<span class="small mut">sensitivity scales with the supply</span></div>
-      <span class="switch"><input type="checkbox" id="h_ratio"><i></i></span></div>
-    <div class="row"><div class="lbl">NTC beta</div><input class="num" id="t_beta" type="number" min="1000" max="8000" step="10"></div>
-    <div class="row"><div class="lbl">NTC R at 25 °C</div><input class="num" id="t_r0" type="number" min="0.5" step="0.5"> <span class="small mut">kΩ</span></div>
-    <div class="row"><div class="lbl">Divider resistor</div><input class="num" id="t_rs" type="number" min="0.5" step="0.5"> <span class="small mut">kΩ</span></div>
-    <div class="row"><div class="lbl">NTC wired to 3V3<span class="small mut">off = NTC to ground</span></div>
-      <span class="switch"><input type="checkbox" id="t_top"><i></i></span></div>
-    <div class="row"><div class="lbl">Sensor spacing<span class="small mut">hall face to winding plane</span></div>
-      <input class="num" id="h_gap" type="number" min="0" max="20" step="0.5"> <span class="small mut">mm</span></div>
-  </div>
-
-  <div class="card">
+    <div class="card">
     <h2>Measurement probe</h2>
     <div class="row"><div class="lbl">Use a probe<span class="small mut">ESP-NOW, no network needed</span></div>
       <span class="switch"><input type="checkbox" id="k_on"><i></i></span></div>
@@ -951,7 +711,6 @@ $('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b
   $$('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
   $$('.tabpanel').forEach(p=>p.classList.toggle('on',p.id==='tab-'+TAB));
   if(TAB==='coil')coilRecalc();
-  if(TAB==='measure')measureKick();
   if(TAB==='set'){renderUpdateCard();renderDevice();if(DEV.on&&!NET)netRefresh();}
 });
 
@@ -1125,7 +884,7 @@ function hzFor(hz){const c=cfg.max.hz;let v=clamp(Math.round(hz*10)/10,0,HZ_MAX)
 const AWGS=[8,10,12,14,16,18,20,22,24];
 function defCfg(){return{
   // XIAO silkscreen: drive D8, RGB R=D5 G=D3 B=D2 with the common anode on D4, battery on D0.
-  pins:{drive:7,hallC:-1,hallP:-1,thC:-1,thF:-1,r:6,g:4,b:3,com:5,coil:-1,bat:1,anode:true,coilLow:false},
+  pins:{drive:7,r:6,g:4,b:3,com:5,coil:-1,bat:1,anode:true,coilLow:false},
   run:{stages:[
     {on:true,hz:10,pw:100,sec:1800,col:'#50c8ff',name:''},
     {on:false,hz:20,pw:100,sec:600,col:'#49e0b8',name:''},
@@ -1136,12 +895,7 @@ function defCfg(){return{
   max:{hz:0,pw:0},
   bat:{on:true,rTop:100,rBot:100,mAh:1100,esr:0.15,adcLoad:0,loadA:0,floor:0.03,warnOn:true,warnMin:10},
   link:{on:true,required:true,lostSec:3},
-  safe:{coilMax:110,fetMax:140,coilRate:20,fetRate:20,on:true,needReset:true,needProbe:true,
-    magAp:true,magUt:3000,magSec:5},
   led:{mode:0,col:'#50c8ff',master:80,dataSrc:0,dataMin:70,dataMax:110,coilBright:100},
-  hall:{sens5c:1.4,sens5p:1.4,vcc:3.3,ratio:true},
-  therm:{beta:3950,r0:10,rs:10,top:false},
-  filt:{mode:0,notch:false,notchHz:60,specAvg:0,hp:0,lp:0},
   coil:{layers:[{t:45,awg:20},{t:22,awg:12}],rin:0.75,ry:0.75,sameW:true,ins:0.3,washer:true,
     v:24,luh:0,rm:0,rds:10,vf:33,tvsN:2,tvsR:0.39,tvsIpp:32.8,rTot:0,depth:2,gap:2},
   ui:{stagesOn:false,timerMin:30,lockHz:false,lockPw:false}
@@ -1181,9 +935,9 @@ function normalize(c){
     s.pw=pwClamp(s.hz,s.pw,o.max.pw);
     s.sec=clamp(Math.round(s.sec),0,21600);s.name=String(s.name||'').slice(0,20);}
   return o;}
-let cfg=normalize(load('mg-cfg-v1',null));
+let cfg=normalize(load('mg-cfg-v2',null));
 let cfgRev=0,cfgPushing=0,cfgDirtyLocal=false,cfgErr='',lastUp=null;
-const cfgLocal=debounce(()=>store('mg-cfg-v1',cfg),300);
+const cfgLocal=debounce(()=>store('mg-cfg-v2',cfg),300);
 /* Settings are pushed after a pause, not on every slider tick: the whole config is one POST the
    board re-parses and re-applies, so sending it mid-drag is what used to make a drag feel heavy.
    Live frequency / pulse width go out separately and immediately as a tune. */
@@ -1226,7 +980,7 @@ async function cfgPull(){
   if(cfgDirtyLocal||cfgPushing)return;          // an edit of ours is newer than anything on the board
   const r=await apiQuiet('/api/config');
   if(cfgDirtyLocal||cfgPushing)return;          // ... and it may have been made while we were asking
-  if(r&&Object.keys(r).length){cfg=normalize(r);store('mg-cfg-v1',cfg);cfgDirtyLocal=false;fillAll();}
+  if(r&&Object.keys(r).length){cfg=normalize(r);store('mg-cfg-v2',cfg);cfgDirtyLocal=false;fillAll();}
   else if(r!==null){cfgPush();}       // a fresh board: seed it with our local settings
 }
 /* ================= physics =================
@@ -1596,52 +1350,18 @@ function renderState(){
       (s.trip>=1&&s.trip<=4?' Let it cool: the reset only takes once a fresh reading is back under the limit.':'')+
       (s.trip===7?' It owns the temperature probes, so with it off the air there is nothing watching the coil. Check it is powered and on the same Wi-Fi channel.':'');}
   else tb.classList.add('hide');
-  $('#probeNote').classList.toggle('hide',!(s&&idle&&cfg.safe.on&&cfg.safe.needProbe&&(!s.okc||!s.okf)));
+  $('#probeNote').classList.toggle('hide',!(s&&idle&&cfg.link.on&&cfg.link.required&&!s.lk));
   const ce=$('#cfgErrNote');
   ce.classList.toggle('hide',!cfgErr);
   if(cfgErr)ce.innerHTML='<b>The device did not accept these settings'+
     (cfgErr==='run'?' while a treatment is running.</b> Pin changes are refused on a live coil - stop first.'
                    :'.</b> ('+cfgErr+') Your edits are still here and will be sent again.');
-  // live tiles
-  if(s){
-    const b0=fmtUT(s.b0);$('#lvB0').innerHTML=b0[0]+'<small>'+b0[1]+'</small>';
-    $('#lvB0s').textContent='perim '+fmtUT(s.b1)[0]+' '+fmtUT(s.b1)[1];
-    $('#lvDb').innerHTML=fmt(s.dbm,s.dbm>=100?0:1)+'<small>mT/s</small>';
-    $('#lvDbS').textContent='perimeter '+fmt(Number(s.dbm1)||0,(Number(s.dbm1)||0)>=100?0:1)+' · since clear';
-    const M=coilModelCached();
-    const ratio=M&&M.sensCPerA>0?M.depthPerA/M.sensCPerA:0;
-    const bd=fmtUT(s.bm0*ratio);
-    $('#lvBd').innerHTML=ratio?bd[0]+'<small>'+bd[1]+'</small>':'—';
-    $('#lvBdS').textContent='peak at '+fmt(cfg.coil.depth,1)+' cm';
-    $('#lvF').innerHTML=s.f>0?fmtHzV(s.f)+'<small>Hz</small>':'—';
-    $('#lvFs').textContent=s.f>0?'FFT · SNR '+fmt(s.snr,0):'no tone found';
-    tempTile($('#tileTc'),$('#lvTc'),$('#lvTcS'),s.tc,s.okc,s.dc,cfg.safe.coilMax);
-    tempTile($('#tileTf'),$('#lvTf'),$('#lvTfS'),s.tf,s.okf,s.dfr,cfg.safe.fetMax);
-  }
+  renderLiveTiles();
   slidersPaint();          // the ceiling row locks with the run state, and the device echo updates
-  if(TAB==='set')magPaint();
   renderBattery();
   renderLink();
-  renderMeasure&&renderMeasure();
 }
-function tempTile(tile,v,sub,tF,ok,rate,limF){
-  if(!ok){v.textContent='—';sub.textContent='no probe';tile.className='tile';return;}
-  v.innerHTML=fmt(degOut(tF),1)+'<small>'+degSym()+'</small>';
-  sub.textContent=(rate>=0?'+':'')+fmt(unitF()?rate:rate*5/9,1)+degSym()+'/min';
-  tile.className='tile'+(tF>limF?' hot':(tF>limF-8?' warm':''));
-}
-
 // rolling temperature history for the Thermal chart: one point every ~2 s, 20 minutes kept
-const TEMPHIST=[];
-let tempHistAt=0;
-function tempRecord(s){
-  const now=Date.now();
-  if(now-tempHistAt<2000)return;
-  tempHistAt=now;
-  TEMPHIST.push({at:now,tc:s.okc?s.tc:NaN,tf:s.okf?s.tf:NaN});
-  while(TEMPHIST.length>620)TEMPHIST.shift();
-}
-
 /* One request in flight, system-wide, ever. /api/state and - while the Measure tab is open - the
    wave/fold/spec payloads used to be two independent timer chains that could each have a request in
    the air at once, so the single-connection board saw roughly double the traffic the moment anyone
@@ -1649,7 +1369,7 @@ function tempRecord(s){
    built to fix. They now take turns through one chain instead - a state tick, then (only on the
    Measure tab) a measurement tick, alternating - so each stays roughly half as fresh running alone
    would give it, but neither ever queues behind the other. */
-const POLL={timer:0,inFlight:false,wake:false,wakeMeasure:false,n:0,gen:0,startedAt:0,tickAt:0};
+const POLL={timer:0,inFlight:false,wake:false,n:0,gen:0,startedAt:0,tickAt:0};
 function pollWake(wantMeasure){
   if(!DEV.on){DEV.polling=false;return;}
   DEV.polling=true;
@@ -1660,16 +1380,14 @@ function pollWake(wantMeasure){
       POLL.inFlight=false;
     }else{
       POLL.wake=true;
-      POLL.wakeMeasure=!!wantMeasure;
-      return;
+            return;
     }
   }
-  POLL.wake=false;POLL.wakeMeasure=false;
+  POLL.wake=false;
   POLL.n=wantMeasure?1:0;
   pollTick();
 }
 function pollKick(){ pollWake(false); }             // (re)start the loop fresh with a state fetch
-function measureKick(){ if(DEV.on)pollWake(true); renderMeasure(); }  // jump to a measurement turn
 async function pollTick(){
   clearTimeout(POLL.timer);POLL.timer=0;
   if(!DEV.on){DEV.polling=false;POLL.inFlight=false;return;}
@@ -1677,7 +1395,6 @@ async function pollTick(){
   const myGen=++POLL.gen;
   POLL.inFlight=true;
   POLL.startedAt=Date.now();
-  const measuring=TAB==='measure'&&!document.hidden;
   let wait=350;
   try{
     if(BUSY.n>0&&Date.now()-BUSY.since>6000){BUSY.n=0;BUSY.since=0;}
@@ -1686,65 +1403,33 @@ async function pollTick(){
     }else if(BUSY.n>0){
       wait=120;                        /* something the user just did is in flight: come back shortly */
     }else if(!DEV.rebooting){
-      const n=POLL.n++;
-      if(measuring&&(n&1)){             // odd ticks: a measurement payload, in rotation
-        const kind=(n>>1)%4;            // wave, fold, wave, spec - the scope twice as often as the rest
-        try{
-          if(kind===0||kind===2){
-            if(!SCOPE.hold){
-              const r=await apiQuiet(scopeUrl());
-              if(myGen!==POLL.gen)return;
-              if(r&&r.n)SCOPE.wave=r;
-            }
-            scopeDraw();
-            wait=SCOPE.us>=3e6?500:250;
-          }else if(kind===1){
-            const f=await apiQuiet(foldUrl());
-            if(myGen!==POLL.gen)return;
-            SCOPE.fold=f;
-            foldDraw();
-          }else{
-            const sp=await apiQuiet('/api/spec');
-            if(myGen!==POLL.gen)return;
-            SCOPE.spec=sp;
-            specDraw();
+      try{
+        let j=await(DEV.fails?hedged('/api/state',{timeout:2500}):api('/api/state',{timeout:2500}));
+        if(myGen!==POLL.gen)return;
+        if(j&&j.app==='magneto'){
+          const was=ST;ST=j;
+          DEV.fails=0;DEV.net=j.net||'';DEV.fail=!!j.fail;
+          clockBase={t:j.t,at:Date.now(),run:j.s==='run',total:j.total};
+          batRecord(j);
+          if(j.rev){
+            const act=cfgPullAction({rev:j.rev,up:j.up,have:cfgRev,lastUp,
+                                     dirty:cfgDirtyLocal,pushing:cfgPushing>0});
+            if(act!=='ignore')cfgRev=j.rev;
+            if(act==='pull')cfgPull();
           }
-        }catch(e){
-          /* a drawing bug must never be able to wedge the one poller /api/state rides on too */
+          lastUp=typeof j.up==='number'?j.up:lastUp;
+          if(!was||was.s!==j.s)renderPresets();
+          connRender();
         }
-      }else{                            // even ticks, or off the Measure tab entirely: the device state
-        try{
-          // On the Measure tab the realtime stream rides along with the state: one request, both answers.
-          const live=measuring&&rtWanted();
-          const url=live?'/api/live?st=1&max=240&from='+(RT.next||0):'/api/state';
-          let j=await(DEV.fails?hedged(url,{timeout:2500}):api(url,{timeout:2500}));
-          if(myGen!==POLL.gen)return;
-          if(live&&j&&j.st){try{rtOnData(j,performance.now());}catch(e){}j=j.st;}
-          if(j&&j.app==='magneto'){
-            const was=ST;ST=j;
-            DEV.fails=0;DEV.net=j.net||'';DEV.fail=!!j.fail;
-            clockBase={t:j.t,at:Date.now(),run:j.s==='run',total:j.total};
-            tempRecord(j);batRecord(j);
-            if(j.rev){
-              const act=cfgPullAction({rev:j.rev,up:j.up,have:cfgRev,lastUp,
-                                       dirty:cfgDirtyLocal,pushing:cfgPushing>0});
-              if(act!=='ignore')cfgRev=j.rev;
-              if(act==='pull')cfgPull();
-            }
-            lastUp=typeof j.up==='number'?j.up:lastUp;
-            if(!was||was.s!==j.s)renderPresets();
-            connRender();
-          }
-        }catch(e){
-          if(myGen!==POLL.gen)return;
-          /* a few misses are normal on a busy single-connection server; give up only after several */
-          if(++DEV.fails>=4){
-            DEV.on=false;DEV.polling=false;POLL.inFlight=false;
-            connRender();devConnect(false);return;
-          }
+      }catch(e){
+        if(myGen!==POLL.gen)return;
+        /* a few misses are normal on a busy single-connection server; give up only after several */
+        if(++DEV.fails>=4){
+          DEV.on=false;DEV.polling=false;POLL.inFlight=false;
+          connRender();devConnect(false);return;
         }
-        wait=DEV.fails?900:(measuring?(rtWanted()?120:250):350);
       }
+      wait=DEV.fails?900:350;
     }
   }finally{
     if(myGen===POLL.gen)POLL.inFlight=false;
@@ -1753,8 +1438,7 @@ async function pollTick(){
   POLL.tickAt=Date.now();
   renderState();
   if(POLL.wake){
-    const wm=POLL.wakeMeasure;
-    POLL.wake=false;POLL.wakeMeasure=false;
+    POLL.wake=false;
     POLL.n=wm?1:0;
     wait=0;
   }
@@ -1847,6 +1531,32 @@ function renderBattery(){
   }
 }
 
+/* The Treat tab's Live tiles. This board measures nothing itself any more, so they show what the
+   probe reports - and say so plainly when there is no probe, rather than showing zeros. */
+function renderLiveTiles(){
+  const s=ST,host=$('#liveTiles');
+  if(!host)return;
+  const f=s?(Number(s.lkflg)||0):0;
+  const up=!!(s&&s.lk);
+  const t=[];
+  if(up&&(f&16)){
+    const b=fmtUT(s.lkb),ba=fmtUT(s.lkba);
+    t.push(tileHtml('|B| peak',b[0],b[1],'measured at the coil'));
+    t.push(tileHtml('|B| average',ba[0],ba[1],''));
+    t.push(tileHtml('dB/dt peak',fmt(s.lkdb,s.lkdb>=100?0:1),'mT/s',''));
+  }
+  if(up&&(f&32))t.push(tileHtml('Measured freq',fmtHzV(s.lkhz),'Hz','from the probe'));
+  if(up&&(f&1))t.push(tileHtml('Coil face',fmt(degOut(s.lkt),1),degSym(),'from the probe'));
+  if(up&&(f&2))t.push(tileHtml('MOSFET',fmt(degOut(s.lkf),1),degSym(),'from the probe'));
+  host.innerHTML=t.join('');
+  $('#liveSrc').textContent=up?'from the probe':'';
+  const note=$('#liveNote');
+  note.classList.toggle('hide',t.length>0);
+  if(!t.length)note.textContent=cfg.link.on
+    ?'Nothing is measuring. This board drives the coil; a measurement probe reports the field and temperatures over ESP-NOW.'
+    :'Measurement is switched off in Settings.';
+}
+
 /* ================= the measurement probe ================= */
 function renderLink(){
   const card=$('#linkCard'),s=ST;
@@ -1920,12 +1630,12 @@ $('#btnStart').onclick=async()=>{
   if(cfgDirtyLocal){
     cfgPush.cancel();                     // the queued copy would otherwise land seconds into the run
     const ok=await hiPri(cfgSend(JSON.stringify(cfg)));
-    if(!ok){cfgPush();renderState();return;}   // do not start on settings the board never accepted
-  }
+    if(!ok)cfgPush();                     // say so and retry in the background - but still start:
+  }                                       // refusing to start on a failed push just strands the user
   cmd('start');
 };
 $('#btnPause').onclick=()=>cmd('pause');
-$('#btnStop').onclick=()=>twoTap($('#btnStop'),()=>cmd('stop'),'End treatment?');
+$('#btnStop').onclick=()=>cmd('stop');      // stopping is the safe direction: one tap
 $('#btnResetT').onclick=()=>twoTap($('#btnResetT'),()=>cmd('resettime'),'Restart the clock?');
 $('#btnTripReset').onclick=()=>cmd('tripreset');
 
@@ -2283,7 +1993,7 @@ $('#preSave').onclick=()=>{
   $('#preName').value='';
   presetsStore();renderPresets();};
 function presetLoadInto(p){
-  const keep={pins:cfg.pins,safe:cfg.safe};
+  const keep={pins:cfg.pins};
   cfg=normalize(Object.assign({},cfg,p.cfg,keep));
   PRE.activeId=p.id;store('mg-preset-active',p.id);
   fillAll();touch();}
@@ -2612,531 +2322,6 @@ function fillFormulas(){
   host.innerHTML=F.map(f=>'<div class="formula"><div class="fl">'+f[0]+'</div>'+f[1]+
     '<div class="small mut mt8">'+f[2]+'</div></div>').join('');
 }
-/* ================= measure tab ================= */
-/* ---- signal filtering ----
-   Pushed to the board the same way every other setting is: part of cfg, through touch() -> cfgPush,
-   parsed by mg::cfgFromJson into Config.filt and applied in sense.cpp. Off (mode 0 / notch off /
-   specAvg 0) reproduces exactly what the firmware always did. */
-function fillFilt(){
-  const f=cfg.filt;
-  $$('#filtMode button').forEach(b=>b.classList.toggle('on',Number(b.dataset.m)===f.mode));
-  $('#filtNotch').checked=f.notch;
-  $('#rowNotchHz').classList.toggle('hide',!f.notch);
-  $$('#filtNotchHz button').forEach(b=>b.classList.toggle('on',Number(b.dataset.hz)===f.notchHz));
-  $$('#filtSpecAvg button').forEach(b=>b.classList.toggle('on',Number(b.dataset.a)===f.specAvg));
-  const hp=$('#filtHp'),lp=$('#filtLp');
-  if(hp!==document.activeElement)hp.value=f.hp>0?String(f.hp):'';
-  if(lp!==document.activeElement)lp.value=f.lp>0?String(f.lp):'';
-  bandInfoPaint();
-}
-/* What the band-pass will actually do at the board's sample rate - the same rules mg::bandCoeffs()
-   applies, so a corner the firmware will switch off is said to be off here too. */
-function bandInfoPaint(){
-  const f=cfg.filt,fs=ST&&ST.fs>0?ST.fs:10000,el=$('#filtBandInfo');
-  if(!el)return;
-  const lpOn=f.lp>0&&f.lp<0.45*fs,hpOn=f.hp>0&&f.hp<0.45*fs&&(!lpOn||f.hp<f.lp);
-  const parts=[];
-  if(f.lp>0&&!lpOn)parts.push('<span class="warnTxt">low-pass off: '+fmt(f.lp,0)+' Hz is past the '+fmt(0.45*fs,0)+' Hz limit at '+fmt(fs/1000,1)+' kS/s</span>');
-  if(f.hp>0&&!hpOn)parts.push('<span class="warnTxt">high-pass off: it has to sit below the low-pass</span>');
-  if(hpOn&&lpOn)parts.push('passing '+fmtHzV(f.hp)+' - '+fmtHzV(f.lp)+' Hz, -3 dB at both corners, 12 dB/octave outside');
-  else if(hpOn)parts.push('high-pass at '+fmtHzV(f.hp)+' Hz (-3 dB), 12 dB/octave below');
-  else if(lpOn)parts.push('low-pass at '+fmtHzV(f.lp)+' Hz (-3 dB), 12 dB/octave above');
-  else if(!parts.length)parts.push('band-pass off');
-  el.innerHTML=parts.join(' · ');
-}
-$('#filtMode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  cfg.filt.mode=Number(b.dataset.m);fillFilt();touch();});
-$('#filtNotch').addEventListener('change',e=>{cfg.filt.notch=e.target.checked;fillFilt();touch();});
-$('#filtNotchHz').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  cfg.filt.notchHz=Number(b.dataset.hz);fillFilt();touch();});
-$('#filtSpecAvg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  cfg.filt.specAvg=Number(b.dataset.a);fillFilt();touch();});
-function bandSet(key,el,lo,hi){
-  const t=el.value.trim(),v=parseFloat(t.replace(',','.'));
-  cfg.filt[key]=t===''||!(v>0)?0:clamp(v,lo,hi);
-  el.value=cfg.filt[key]>0?String(cfg.filt[key]):'';
-  bandInfoPaint();touch();
-}
-$('#filtHp').addEventListener('change',e=>bandSet('hp',e.target,0.05,4000));
-$('#filtLp').addEventListener('change',e=>bandSet('lp',e.target,0.5,4500));
-
-/* ---- shared: series colors and time units ----
-   Eight series, eight colors (each also set apart by solid = face, dashed = depth, so it never rests
-   on hue alone). Defined as --s1..--s8 in both themes. */
-const SER_COL={bc:'--s1',bp:'--s2',bcd:'--s3',bpd:'--s4',dc:'--s5',dp:'--s6',dcd:'--s7',dpd:'--s8'};
-function timeUnit(spanUs){
-  if(spanUs<2000)return{div:1,suf:'µs'};
-  if(spanUs<2e6)return{div:1000,suf:'ms'};
-  return{div:1e6,suf:'s'};
-}
-function fmtSpanUs(us){
-  if(us>=1e6)return fmt(us/1e6,us%1e6?1:0)+' s';
-  if(us>=1000)return fmt(us/1000,us%1000?1:0)+' ms';
-  return Math.round(us)+' µs';
-}
-// Fill interior NaN gaps by straight lines (bins of a fold that no sample has landed in yet), so the
-// trace reads as a curve; the ends are left empty rather than invented.
-function bridge(ys){
-  const out=ys.map(v=>v===null?NaN:v);
-  let last=-1;
-  for(let i=0;i<out.length;i++){
-    if(!Number.isFinite(out[i]))continue;
-    if(last>=0&&i-last>1)for(let k=last+1;k<i;k++)out[k]=out[last]+(out[i]-out[last])*(k-last)/(i-last);
-    last=i;
-  }
-  return out;
-}
-/* The depth factors: the coil model's B per ampere at the target depth over B per ampere at each
-   sensor. dB/dt scales by the same number (the field is linear in the current at every point). The
-   perimeter one is taken under the perimeter sensor; where the model puts almost no field at that
-   sensor the ratio means nothing and is left out. */
-let DEPTHK={key:'',c:NaN,p:NaN};
-function depthK(){
-  const M=coilModelCached();
-  if(!M)return DEPTHK;
-  const key=MCACHE.key+'|'+cfg.coil.depth;
-  if(DEPTHK.key!==key){
-    const c=M.sensCPerA>0?M.depthPerA/M.sensCPerA:NaN;
-    const pd=coilBperA(M.turns,M.outer,-cfg.coil.depth/100)[0];
-    const p=Math.abs(M.perimPerA)>Math.abs(M.sensCPerA)*0.02?pd/M.perimPerA:NaN;
-    DEPTHK={key,c,p};
-  }
-  return DEPTHK;
-}
-
-/* ---- scope ---- */
-const SCOPE_SPANS=[500,1000,2000,5000,10000,20000,50000,100000,200000,500000,1e6,2e6,5e6,1e7];
-const SCOPE=Object.assign({ch:0,us:1e6,trig:true,hold:false,wave:null,fold:null,spec:null},
-  (()=>{const v=load('mg-scope',null);return v&&typeof v==='object'?{ch:v.ch|0,us:Number(v.us)||1e6,trig:v.trig!==false}:{};})());
-if(SCOPE.ch<0||SCOPE.ch>3)SCOPE.ch=0;
-if(!SCOPE_SPANS.includes(SCOPE.us))SCOPE.us=1e6;
-const scopeSave=()=>store('mg-scope',{ch:SCOPE.ch,us:SCOPE.us,trig:SCOPE.trig});
-$('#scopeSpan').innerHTML=SCOPE_SPANS.map(u=>'<option value="'+u+'">'+fmtSpanUs(u)+'</option>').join('');
-function scopeUi(){
-  $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
-  $('#scopeSpan').value=String(SCOPE.us);
-  $('#scopeTrig').checked=SCOPE.trig;
-  const i=SCOPE_SPANS.indexOf(SCOPE.us);
-  $('#scopeIn').disabled=i<=0;$('#scopeOut').disabled=i>=SCOPE_SPANS.length-1;
-}
-function scopeChanged(){SCOPE.wave=null;CHS.delete($('#chScope'));scopeUi();scopeSave();measureKick();}
-$('#scopeSrc').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  SCOPE.ch=Number(b.dataset.ch);scopeChanged();});
-$('#scopeSpan').addEventListener('change',e=>{SCOPE.us=Number(e.target.value);scopeChanged();});
-$('#scopeIn').onclick=()=>{const i=SCOPE_SPANS.indexOf(SCOPE.us);if(i>0){SCOPE.us=SCOPE_SPANS[i-1];scopeChanged();}};
-$('#scopeOut').onclick=()=>{const i=SCOPE_SPANS.indexOf(SCOPE.us);if(i<SCOPE_SPANS.length-1){SCOPE.us=SCOPE_SPANS[i+1];scopeChanged();}};
-$('#scopeTrig').addEventListener('change',e=>{SCOPE.trig=e.target.checked;scopeChanged();});
-$('#scopeHold').onclick=()=>{SCOPE.hold=!SCOPE.hold;
-  $('#scopeHold').textContent=SCOPE.hold?'Resume':'Hold';
-  $('#scopeHold').classList.toggle('pri',SCOPE.hold);};
-scopeUi();
-function scopeUrl(){return '/api/wave?ch='+SCOPE.ch+'&us='+SCOPE.us+'&trig='+(SCOPE.trig?1:0);}
-
-// polling itself (pollTick, measureKick) lives with devPoll's old spot, above - one shared single-
-// flight queue for /api/state and these payloads, not competing timer chains.
-function scopeDraw(){
-  const r=SCOPE.wave;
-  if(!r||!r.n)return;
-  const ch=r.ch!==undefined?r.ch:SCOPE.ch;
-  const u=timeUnit(r.us||SCOPE.us);
-  const x0=(r.x0||0)/u.div,x1=((r.x0||0)+(r.dx||0)*Math.max(r.n-1,1))/u.div;
-  const col=cssVar(SER_COL[['bc','bp','dc','dp'][ch]||'bc']);
-  const trig=r.trig===1;
-  drawChart($('#chScope'),{n:r.n,series:[{ys:bridge(r.mn),ys2:bridge(r.mx),color:col,dots:r.n<=90}],
-    x0,x1,xu:u.suf,zero:false,marker:trig&&x1>x0?(0-x0)/(x1-x0):undefined});
-  const what=['B center, µT','B perimeter, µT','dB/dt center, mT/s','dB/dt perimeter, mT/s'][ch]||'';
-  const per=r.fs>0?1e6/r.fs:0;
-  $('#scopeCap').textContent=what+' · '+fmtSpanUs(r.us||SCOPE.us)+' / screen'+
-    (r.n<=90&&per?' · a sample every '+fmt(per,0)+' µs':' · '+fmt(r.fs/1000,1)+' kS/s')+
-    (SCOPE.trig?(trig?' · triggered on the rising edge (0)':' · free-running (no pulse to trigger on)'):'')+
-    (SCOPE.hold?' · held':'');
-}
-
-/* ---- pulse shape ---- */
-const FOLD_WINS=[50,100,200,500,1000,2000,5000,10000,20000,50000,0];   // 0 = the whole period
-const FOLD=Object.assign({win:'auto',show:{c:true,p:true,m:true}},(()=>{
-  const v=load('mg-fold',null);if(!v||typeof v!=='object')return{};
-  return{win:v.win==='auto'||FOLD_WINS.includes(Number(v.win))?(v.win==='auto'?'auto':Number(v.win)):'auto',
-    show:Object.assign({c:true,p:true,m:true},v.show||{})};})());
-const foldSave=()=>store('mg-fold',{win:FOLD.win,show:FOLD.show});
-$('#foldWin').innerHTML='<option value="auto">Auto (fits the pulse)</option>'+
-  FOLD_WINS.map(w=>'<option value="'+w+'">'+(w?fmtSpanUs(w):'Whole period')+'</option>').join('');
-// Auto: the pulse plus its decay - 2.5x the on-time and at least 200 us past it, on the next nice step.
-function foldWinUs(){
-  if(FOLD.win!=='auto')return FOLD.win;
-  const pw=ST&&ST.hwpw>0?ST.hwpw:(ST&&ST.pw>0?ST.pw:curPw());
-  const per=ST&&ST.hwper>0?ST.hwper:periodUs(curHz());
-  const want=Math.max(pw*2.5,pw+200,50);
-  for(const w of FOLD_WINS)if(w&&w>=want)return per&&w>=per?0:w;
-  return 0;
-}
-function foldUi(){
-  $('#foldWin').value=String(FOLD.win);
-  const cur=FOLD.win==='auto'?foldWinUs():FOLD.win;
-  const i=FOLD_WINS.indexOf(cur);
-  $('#foldIn').disabled=i===0;$('#foldOut').disabled=cur===0;
-  const lg=[['c','B center','bc',false],['p','B perimeter','bp',false],['m','RL model (center)','bcd',true]];
-  $('#foldLg').innerHTML=lg.map(x=>'<button data-k="'+x[0]+'" class="'+(FOLD.show[x[0]]?'on':'')+'"><i class="'+(x[3]?'dash':'')+
-    '" style="background:var('+SER_COL[x[2]]+');color:var('+SER_COL[x[2]]+')"></i>'+x[1]+'</button>').join('');
-}
-function foldChanged(){SCOPE.fold=null;CHS.delete($('#chFold'));foldUi();foldSave();measureKick();}
-$('#foldWin').addEventListener('change',e=>{const v=e.target.value;FOLD.win=v==='auto'?'auto':Number(v);foldChanged();});
-// zooming steps through the list from wherever the window is now, auto included
-$('#foldIn').onclick=()=>{const cur=foldWinUs(),i=cur===0?FOLD_WINS.length-1:FOLD_WINS.indexOf(cur);
-  if(i>0){FOLD.win=FOLD_WINS[i-1];foldChanged();}};
-$('#foldOut').onclick=()=>{const cur=foldWinUs(),i=FOLD_WINS.indexOf(cur);
-  if(cur!==0&&i>=0&&i<FOLD_WINS.length-1){FOLD.win=FOLD_WINS[i+1];foldChanged();}};
-$('#foldLg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  FOLD.show[b.dataset.k]=!FOLD.show[b.dataset.k];foldUi();foldSave();});
-foldUi();
-function foldUrl(){return '/api/fold?win='+foldWinUs();}
-
-// The RL model wave on the fold's own time axis, cached on its inputs (solving it is ~1400 exp()
-// calls; the chart redraws every animation frame).
-let FOLD_CACHE={key:'',model:null};
-function foldModelWave(M,pw,per,n,x0,dx){
-  const key=MCACHE.key+'|'+pw+'|'+per+'|'+n+'|'+x0+'|'+dx;
-  if(FOLD_CACHE.key!==key){
-    const p=solvePulse(cfg.coil.v,M.L,M.R,{v:cfg.coil.vf,r:cfg.coil.tvsR,n:cfg.coil.tvsN},pw,per);
-    const model=new Array(n).fill(0);
-    for(let i=0;i<n;i++){
-      let t=x0+(i+0.5)*dx;
-      t=((t%per)+per)%per;
-      let lo=0,hi=p.wave.length-1;
-      while(hi-lo>1){const mid=(lo+hi)>>1;if(p.wave[mid][0]<=t)lo=mid;else hi=mid;}
-      model[i]=p.wave[lo][1]*M.sensCPerA*1e6;
-    }
-    FOLD_CACHE={key,model};
-  }
-  return FOLD_CACHE.model;
-}
-function foldDraw(){
-  const r=SCOPE.fold,cv=$('#chFold');
-  if(!r||!r.n){
-    drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
-    $('#foldCap').textContent=r&&r.run?'locking onto the pulse train…':'coil off - no pulse to fold';
-    return;}
-  const win=r.win>0?r.win:r.per,pre=r.pre||0,dx=win/r.n;
-  const u=timeUnit(win);
-  const x0=-pre/u.div,x1=(win-pre-dx)/u.div;
-  const series=[];
-  const c=bridge(r.b),p=r.p?bridge(r.p):null;
-  if(FOLD.show.c)series.push({ys:c,color:cssVar(SER_COL.bc),width:2});
-  if(FOLD.show.p&&p)series.push({ys:p,color:cssVar(SER_COL.bp),width:1.6});
-  const M=coilModelCached();
-  if(FOLD.show.m&&M&&ST&&r.per>0){
-    const pw=r.on>0?r.on:(ST.pw||curPw());
-    const model=foldModelWave(M,pw,r.per,r.n,-pre,dx).slice();
-    let mMax=-Infinity,dMax=-Infinity;
-    for(const v of c)if(Number.isFinite(v)&&v>mMax)mMax=v;
-    for(const v of model)if(v>dMax)dMax=v;
-    if(dMax>1e-9&&mMax>0.5)for(let i=0;i<r.n;i++)model[i]*=mMax/dMax;
-    series.push({ys:model,color:cssVar(SER_COL.bcd),dash:[5,4],width:1.3});
-  }
-  if(!series.length)series.push({ys:[0,0],color:cssVar('--line2')});
-  drawChart(cv,{n:series[0].ys.length,series,x0,x1,xu:u.suf,zero:true,
-    marker:pre>0&&x1>x0?(0-x0)/(x1-x0):undefined});
-  $('#foldCap').textContent='µT · '+(r.win>0&&r.win<r.per?fmtSpanUs(win)+' around the rising edge':'one whole period')+
-    ' · '+fmt(win/r.n,win/r.n<10?1:0)+' µs/bin · '+r.hit+'/'+r.n+' bins filled · '+r.cyc+' cycles';
-}
-function specDraw(){
-  const r=SCOPE.spec,cv=$('#chSpec');
-  if(!r||!r.n)return;
-  drawChart(cv,{n:r.n,series:[{ys:r.a,color:cssVar('--acc2'),fill:true}],
-    x0:0,x1:r.n*r.df,xu:'Hz',zero:true,
-    marker:r.pk&&r.pk.hz>0?r.pk.hz/(r.n*r.df):undefined});
-  $('#specCap').textContent=r.pk&&r.pk.hz>0?
-    ('peak '+fmt(r.pk.hz,2)+' Hz · '+fmt(r.pk.amp,1)+' µT · SNR '+fmt(r.pk.snr,0)+' · Δf '+fmt(r.df,2)+' Hz'):
-    ('no dominant tone · Δf '+fmt(r.df,2)+' Hz');
-}
-
-/* ---- realtime ----
-   The board keeps a ring of fixed-rate min/max buckets (~200 a second) of all four signals; the page
-   asks for "everything since the last one I have" on every state poll while the Measure tab is open,
-   and keeps up to 30 s here. The chart is drawn every animation frame at a steady clock - the board's
-   bucket counter mapped onto this page's clock - running a little behind the newest data, by about
-   one poll gap, so the trace slides continuously instead of jumping each time a fetch lands. */
-const RT_SER=[
-  {k:'bc', lab:'B center',               pane:0,src:0,depth:false},
-  {k:'bp', lab:'B perimeter',            pane:0,src:1,depth:false},
-  {k:'bcd',lab:'B center at depth',      pane:0,src:0,depth:true},
-  {k:'bpd',lab:'B perimeter at depth',   pane:0,src:1,depth:true},
-  {k:'dc', lab:'dB/dt center',           pane:1,src:2,depth:false},
-  {k:'dp', lab:'dB/dt perimeter',        pane:1,src:3,depth:false},
-  {k:'dcd',lab:'dB/dt center at depth',  pane:1,src:2,depth:true},
-  {k:'dpd',lab:'dB/dt perimeter at depth',pane:1,src:3,depth:true},
-];
-const RT_CAP=8192;
-const RT={span:5,paused:false,pauseAt:0,dt:0,next:0,a:0,t0:0,lastArr:0,gapMax:600,
-  buf:new Float32Array(RT_CAP*8),stamp:new Float64Array(RT_CAP).fill(-1),y:[null,null],
-  show:{bc:true,bp:true,bcd:true,bpd:false,dc:true,dp:true,dcd:true,dpd:false}};
-(()=>{const v=load('mg-rt',null);if(v&&typeof v==='object'){
-  if([1,2,5,10,20,30].includes(Number(v.span)))RT.span=Number(v.span);
-  if(v.show&&typeof v.show==='object')for(const k in RT.show)if(typeof v.show[k]==='boolean')RT.show[k]=v.show[k];}})();
-const rtSave=()=>store('mg-rt',{span:RT.span,show:RT.show});
-function rtUi(){
-  $('#rtSpan').value=String(RT.span);
-  $('#rtPause').textContent=RT.paused?'Resume':'Pause';
-  $('#rtPause').classList.toggle('pri',RT.paused);
-  const K=depthK();
-  $('#rtLg').innerHTML=RT_SER.map(s=>{
-    const na=s.depth&&!Number.isFinite(s.src===1||s.src===3?K.p:K.c);
-    return '<button data-k="'+s.k+'" class="'+(RT.show[s.k]&&!na?'on':'')+'"'+(na?' disabled title="the coil model puts no usable field at this sensor"':'')+
-      '><i class="'+(s.depth?'dash':'')+'" style="background:var('+SER_COL[s.k]+');color:var('+SER_COL[s.k]+')"></i>'+s.lab+'</button>';}).join('');
-}
-$('#rtSpan').addEventListener('change',e=>{RT.span=Number(e.target.value);rtSave();});
-$('#rtPause').onclick=()=>{
-  if(!RT.paused){RT.pauseAt=rtEdge(performance.now());RT.paused=true;}
-  else RT.paused=false;
-  rtUi();};
-$('#rtLg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.disabled)return;
-  RT.show[b.dataset.k]=!RT.show[b.dataset.k];rtUi();rtSave();});
-function rtWanted(){return TAB==='measure'&&!document.hidden&&!RT.paused;}
-function rtReset(){RT.stamp.fill(-1);RT.next=0;RT.t0=0;RT.lastArr=0;RT.y=[null,null];}
-function rtOnData(r,tArr){
-  if(!r||!(r.dt>0)||!Array.isArray(r.d))return;
-  if(RT.next&&r.next+50<RT.next)rtReset();          // the board's counter went backwards: it restarted
-  RT.dt=r.dt;
-  const n=r.n|0,d=r.d;
-  for(let i=0;i<n;i++){
-    const idx=r.start+i,slot=idx%RT_CAP;
-    for(let k=0;k<8;k++){const v=d[i*8+k];RT.buf[slot*8+k]=v===null?NaN:v;}
-    RT.stamp[slot]=idx;
-  }
-  RT.next=r.next;
-  // keep a smooth map from this page's clock to the board's bucket counter
-  const est=RT.t0?RT.a+(tArr-RT.t0)/RT.dt:NaN;
-  if(!Number.isFinite(est)||Math.abs(r.next-est)>1500/RT.dt){RT.a=r.next;RT.t0=tArr;}
-  else{RT.a+=(r.next-est)*0.08;}
-  if(RT.lastArr){const gap=tArr-RT.lastArr;RT.gapMax=Math.max(gap,RT.gapMax*0.97);}
-  RT.lastArr=tArr;
-  const fs=ST&&ST.fs>0?ST.fs:0;
-  $('#rtInfo').textContent=fmt(1000/RT.dt,0)+' buckets/s'+(fs?' · '+fmt(fs/1000,1)+' kS/s':'');
-}
-// the bucket index the right edge of the chart shows at local time t
-function rtEdge(t){
-  if(RT.paused)return RT.pauseAt;
-  if(!RT.t0||!(RT.dt>0))return 0;
-  const delay=clamp(RT.gapMax*1.2+80,250,2500);
-  return RT.a+(t-RT.t0-delay)/RT.dt;
-}
-function rtDraw(){
-  const cv=$('#chRt');
-  if(!cv)return;
-  const dpr=Math.min(devicePixelRatio||1,2),W=cv.clientWidth,H=cv.clientHeight;
-  if(!W||!H)return;
-  if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr;}
-  const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
-  const mut=cssVar('--mut'),line=cssVar('--line');
-  g.font='10px -apple-system,system-ui';
-  if(!(RT.dt>0)||!RT.t0){g.fillStyle=mut;g.fillText(DEV.on?'waiting for data…':'not connected',10,18);return;}
-  const padL=50,padR=8,padT=8,padB=18,gap=12;
-  const iw=Math.max(10,W-padL-padR),ph=(H-padT-padB-gap)/2;
-  const right=rtEdge(performance.now()),spanB=RT.span*1000/RT.dt,left=right-spanB;
-  const K=depthK(),cols=Math.max(2,Math.floor(iw));
-  const per=spanB/cols;
-  for(let pane=0;pane<2;pane++){
-    const top=padT+pane*(ph+gap);
-    // per-column min/max of every visible series
-    const vis=RT_SER.filter(s=>s.pane===pane&&RT.show[s.k]&&(!s.depth||Number.isFinite(s.src===1||s.src===3?K.p:K.c)));
-    const cmn=[],cmx=[];
-    let lo=Infinity,hi=-Infinity;
-    for(const s of vis){
-      const f=s.depth?(s.src===1||s.src===3?K.p:K.c):1;
-      const mn=new Float32Array(cols).fill(NaN),mx=new Float32Array(cols).fill(NaN);
-      for(let c=0;c<cols;c++){
-        const b0=Math.floor(left+c*per),b1=Math.max(b0+1,Math.floor(left+(c+1)*per));
-        let a=Infinity,b=-Infinity;
-        for(let i=b0;i<b1;i++){
-          if(i<0)continue;
-          const slot=i%RT_CAP;
-          if(RT.stamp[slot]!==i)continue;
-          let v0=RT.buf[slot*8+s.src*2]*f,v1=RT.buf[slot*8+s.src*2+1]*f;
-          if(f<0){const t=v0;v0=v1;v1=t;}
-          if(v0<a)a=v0;if(v1>b)b=v1;
-        }
-        if(b>=a){mn[c]=a;mx[c]=b;if(a<lo)lo=a;if(b>hi)hi=b;}
-      }
-      cmn.push(mn);cmx.push(mx);
-    }
-    // y range: grows at once (a spike is never clipped), shrinks gently, always includes zero
-    if(!(hi>lo)){lo=Number.isFinite(lo)?lo-1:-1;hi=Number.isFinite(hi)?hi+1:1;}
-    lo=Math.min(lo,0);hi=Math.max(hi,0);
-    const pad=(hi-lo)*0.08;lo-=pad;hi+=pad;
-    let y=RT.y[pane];
-    if(!y)y=RT.y[pane]={lo,hi};
-    else{
-      y.lo=lo<y.lo?lo:y.lo+(lo-y.lo)*0.04;
-      y.hi=hi>y.hi?hi:y.hi+(hi-y.hi)*0.04;
-    }
-    const Y=v=>top+ph*(1-(v-y.lo)/((y.hi-y.lo)||1));
-    // grid, y labels, pane title
-    g.strokeStyle=line;g.lineWidth=1;g.fillStyle=mut;g.textAlign='left';
-    const st=niceStep(y.hi-y.lo);
-    for(let v=Math.ceil(y.lo/st)*st;v<=y.hi;v+=st){const yy=Y(v);
-      g.beginPath();g.moveTo(padL,yy);g.lineTo(W-padR,yy);g.stroke();g.fillText(fmtTick(v),3,yy+3);}
-    if(y.lo<0&&y.hi>0){g.globalAlpha=.6;g.strokeStyle=mut;g.beginPath();g.moveTo(padL,Y(0));g.lineTo(W-padR,Y(0));g.stroke();g.globalAlpha=1;}
-    g.fillStyle=mut;g.fillText(pane?'dB/dt  mT/s':'|B|  µT',padL+4,top+10);
-    // traces: one vertical min-max stroke per column, joined - an envelope at any zoom
-    g.save();g.beginPath();g.rect(padL,top,iw,ph);g.clip();
-    vis.forEach((s,si)=>{
-      const mn=cmn[si],mx=cmx[si];
-      g.strokeStyle=cssVar(SER_COL[s.k]);g.lineWidth=s.depth?1.2:1.4;
-      g.setLineDash(s.depth?[5,4]:[]);
-      g.beginPath();let pen=false;
-      for(let c=0;c<cols;c++){
-        if(!Number.isFinite(mn[c])){pen=false;continue;}
-        const x=padL+c+0.5;
-        if(!pen){g.moveTo(x,Y(mx[c]));pen=true;}else g.lineTo(x,Y(mx[c]));
-        if(mn[c]!==mx[c])g.lineTo(x,Y(mn[c]));
-      }
-      g.stroke();
-    });
-    g.setLineDash([]);g.restore();
-  }
-  // shared time axis, seconds before "now"
-  g.fillStyle=mut;g.textAlign='center';g.strokeStyle=line;
-  const stX=niceStep(RT.span);
-  for(let v=0;v<=RT.span+1e-9;v+=stX){
-    const x=padL+iw*(1-v/RT.span);
-    g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.globalAlpha=.5;g.stroke();g.globalAlpha=1;
-    g.fillText(v===0?'now':'-'+fmtTick(v)+'s',x,H-5);
-  }
-  g.textAlign='left';
-}
-rtUi();
-function renderMeasure(){
-  if(TAB!=='measure'||!ST)return;
-  const s=ST;
-  const put=(id,arr)=>{$('#'+id).innerHTML=arr[0]+'<small>'+arr[1]+'</small>';};
-  put('mB0',fmtUT(s.b0));put('mB1',fmtUT(s.b1));
-  const zb=s.zb|0,zf=s.zf|0;
-  const zTxt=(bit,z)=>(zb&bit)?'zeroing…':(zf&bit)?'zero failed - too noisy':z?'zeroed':'raw zero (Vcc/2)';
-  $('#mB0s').textContent=zTxt(1,s.z0);
-  $('#mB1s').textContent=zTxt(2,s.z1);
-  ['#zero0','#zero1','#zeroBoth'].forEach(id=>$(id).disabled=!!zb);
-  $('#mDb').innerHTML=fmt(s.db,Math.abs(s.db)>=100?0:1)+'<small>mT/s</small>';
-  const db1=Number(s.db1)||0;
-  $('#mDb1').innerHTML=fmt(db1,Math.abs(db1)>=100?0:1)+'<small>mT/s</small>';
-  $('#mF').innerHTML=s.f>0?fmtHzV(s.f)+'<small>Hz</small>':'—';
-  $('#mFs').textContent=s.f>0?fmt(s.fa,1)+' µT tone · SNR '+fmt(s.snr,0):'';
-  $('#clipPill').classList.toggle('hide',!s.clip);
-  $('#zeroInfo').textContent=zb?'Collecting the baseline…':
-    'Zeroing averages 0.5 s of field (Earth + sensor offset; a whole number of mains cycles) and stores it as the '+
-    'baseline, then restarts the stats, the pulse fold and the spectrum so nothing mixes the old baseline with the '+
-    'new. Best with the coil off; while it runs, samples inside each pulse and its decay are left out.'+
-    ((zf&3)?' The last zero could not find enough quiet samples between pulses - stop the coil and zero again.':'');
-  $('#statWin').textContent='over '+fmtSec(s.ss);
-  put('sMax0',fmtUT(s.bm0));put('sMax1',fmtUT(s.bm1));
-  $('#sDbm').innerHTML=fmt(s.dbm,s.dbm>=100?0:1)+'<small>mT/s</small>';
-  const dbm1=Number(s.dbm1)||0;
-  $('#sDbm1').innerHTML=fmt(dbm1,dbm1>=100?0:1)+'<small>mT/s</small>';
-  put('sAvg0',fmtUT(s.ba0));put('sAvg1',fmtUT(s.ba1));put('sRms',fmtUT(s.brms));
-  // thermal card: live values, limits, and the rolling two-trace chart
-  tempTile($('#mTileTc'),$('#mTc'),$('#mTcS'),s.tc,s.okc,s.dc,cfg.safe.coilMax);
-  tempTile($('#mTileTf'),$('#mTf'),$('#mTfS'),s.tf,s.okf,s.dfr,cfg.safe.fetMax);
-  $('#mTcLim').innerHTML=fmt(degOut(cfg.safe.coilMax),0)+'<small>'+degSym()+'</small>';
-  $('#mTfLim').innerHTML=fmt(degOut(cfg.safe.fetMax),0)+'<small>'+degSym()+'</small>';
-  $('#mTcHead').textContent=s.okc?fmt(degOut(cfg.safe.coilMax)-degOut(s.tc),1)+degSym()+' of headroom':'no probe';
-  $('#mTfHead').textContent=s.okf?fmt(degOut(cfg.safe.fetMax)-degOut(s.tf),1)+degSym()+' of headroom':'no probe';
-  if(TEMPHIST.length>1){
-    const now=Date.now(),win=10*60*1000;
-    const pts=TEMPHIST.filter(p=>now-p.at<=win);
-    if(pts.length>1){
-      const tc=pts.map(p=>Number.isFinite(p.tc)?degOut(p.tc):NaN);
-      const tf=pts.map(p=>Number.isFinite(p.tf)?degOut(p.tf):NaN);
-      const span=(now-pts[0].at)/60000;
-      drawChart($('#chTherm'),{n:pts.length,
-        series:[{ys:tc,color:cssVar('--acc'),width:2},{ys:tf,color:cssVar('--acc2'),width:2}],
-        hlines:[{v:degOut(cfg.safe.coilMax),color:cssVar('--bad')},{v:degOut(cfg.safe.fetMax),color:cssVar('--warn')}],
-        x0:-span,x1:0,xu:'m'});
-      $('#thSpanTxt').textContent='last '+fmt(span,span<2?1:0)+' min';
-      $('#thermCap').textContent='coil (blue) · MOSFET (teal) · limits dashed · '+degSym();
-    }
-  }
-  const M=coilModelCached();
-  if(M&&M.sensCPerA>0){
-    const k=M.depthPerA/M.sensCPerA;
-    $('#sMax0d').textContent='at depth '+fmtUT(s.bm0*k)[0]+' '+fmtUT(s.bm0*k)[1];
-    $('#sAvg0d').textContent='at depth '+fmtUT(s.ba0*k)[0]+' '+fmtUT(s.ba0*k)[1];
-    $('#sDbmD').textContent='at depth '+fmt(s.dbm*k,1)+' mT/s';
-    const K=depthK();
-    $('#sDbm1D').textContent=Number.isFinite(K.p)?'at depth '+fmt(Math.abs(dbm1*K.p),1)+' mT/s':'';
-    // face profile scaled to the center sensor
-    const Iest=M.sensCPerA>0?(s.bm0*1e-6)/M.sensCPerA:0;
-    const N=80,rmax=M.outer*1.35,ysF=[],ysD=[];
-    for(let i=0;i<N;i++){const rr=i/(N-1)*rmax;
-      ysF.push(Math.abs(coilBperA(M.turns,rr,-Math.max(cfg.coil.gap,1)/1000)[0])*Iest*1e6);
-      ysD.push(Math.abs(coilBperA(M.turns,rr,-cfg.coil.depth/100)[0])*Iest*1e6);}
-    drawChart($('#chFace'),{n:N,series:[{ys:ysF,color:cssVar('--acc')},{ys:ysD,color:cssVar('--acc2'),dash:[5,4]}],
-      x0:0,x1:rmax*100,xu:'cm',zero:true});
-    const predPerim=M.perimPerA*Iest*1e6;
-    $('#fitTxt').textContent=predPerim>0.5&&s.bm1>0.5?
-      fmt(100*s.bm1/predPerim,0)+'% (perimeter measured / model)':'—';
-  }
-}
-$('#zero0').onclick=()=>cmd('zero',{ch:0});
-$('#zero1').onclick=()=>cmd('zero',{ch:1});
-$('#zeroBoth').onclick=()=>cmd('zero',{ch:2});
-$('#zeroClr').onclick=()=>cmd('zeroclear',{ch:2});
-$('#clrMax').onclick=()=>cmd('clear',{w:'max'});
-$('#clrAvg').onclick=()=>cmd('clear',{w:'avg'});
-$('#clrAll').onclick=()=>cmd('clear',{w:'all'});
-
-/* ================= settings: safety ================= */
-function fillSafety(){
-  $$('#unitSeg button').forEach(b=>b.classList.toggle('on',b.dataset.u===(unitF()?'F':'C')));
-  const u=degSym();
-  $('#safeU1').textContent=u;$('#safeU2').textContent=u;$('#safeU3').textContent=u+'/min';$('#safeU4').textContent=u+'/min';
-  const set=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=Math.round(v*10)/10;};
-  set('s_coilMax',degOut(cfg.safe.coilMax));set('s_fetMax',degOut(cfg.safe.fetMax));
-  set('s_coilRate',unitF()?cfg.safe.coilRate:cfg.safe.coilRate*5/9);
-  set('s_fetRate',unitF()?cfg.safe.fetRate:cfg.safe.fetRate*5/9);
-  $('#s_on').checked=cfg.safe.on;$('#s_needReset').checked=cfg.safe.needReset;$('#s_needProbe').checked=cfg.safe.needProbe;
-  $('#bypassNote').classList.toggle('hide',cfg.safe.on);
-  $('#s_magAp').checked=cfg.safe.magAp;
-  const si=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=v;};
-  si('s_magUt',Math.round(cfg.safe.magUt));si('s_magSec',Math.round(cfg.safe.magSec));
-  magPaint();
-}
-// live field against the threshold, so the magnet position can be found before relying on it
-function magPaint(){
-  const el=$('#magNow');
-  if(!el)return;
-  const zn=$('#magZeroNote');
-  if(!ST){el.textContent='—';if(zn)zn.classList.add('hide');return;}
-  const zeroed=ST.z0===1||ST.z1===1;
-  if(zn)zn.classList.toggle('hide',!cfg.safe.magAp||zeroed);
-  // only the zeroed channels count, the same rule the firmware applies
-  let b=0;
-  if(ST.z0===1)b=Math.max(b,Math.abs(ST.b0||0));
-  if(ST.z1===1)b=Math.max(b,Math.abs(ST.b1||0));
-  const armed=ST.mga===1,over=b>=cfg.safe.magUt;
-  const u=fmtUT(b);
-  el.textContent=(zeroed?u[0]+' '+u[1]:'no zeroed sensor')+
-    (!cfg.safe.magAp?' · switched off':!zeroed?' · not armed':
-      !armed?' · not armed (already on its own access point)':
-      over?' · over the threshold, held '+fmt(ST.mgh||0,1)+' s of '+Math.round(cfg.safe.magSec):' · under the threshold');
-  el.style.color=cfg.safe.magAp&&armed&&over?'var(--warn)':'';
-}
-$('#unitSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-  store('mg-unit',b.dataset.u);fillSafety();renderState();});
-$('#s_coilMax').addEventListener('change',e=>{cfg.safe.coilMax=clamp(degIn(Number(e.target.value)),80,180);fillSafety();touch();});
-$('#s_fetMax').addEventListener('change',e=>{cfg.safe.fetMax=clamp(degIn(Number(e.target.value)),80,220);fillSafety();touch();});
-$('#s_coilRate').addEventListener('change',e=>{const v=Number(e.target.value);cfg.safe.coilRate=clamp(unitF()?v:v*9/5,1,120);fillSafety();touch();});
-$('#s_fetRate').addEventListener('change',e=>{const v=Number(e.target.value);cfg.safe.fetRate=clamp(unitF()?v:v*9/5,1,120);fillSafety();touch();});
-$('#s_on').addEventListener('change',e=>{cfg.safe.on=e.target.checked;fillSafety();touch();});
-$('#s_needReset').addEventListener('change',e=>{cfg.safe.needReset=e.target.checked;touch();});
-$('#s_needProbe').addEventListener('change',e=>{cfg.safe.needProbe=e.target.checked;touch();});
-$('#s_magAp').addEventListener('change',e=>{cfg.safe.magAp=e.target.checked;fillSafety();touch();});
-$('#s_magUt').addEventListener('change',e=>{cfg.safe.magUt=clamp(Number(e.target.value)||3000,200,100000);fillSafety();touch();});
-$('#s_magSec').addEventListener('change',e=>{cfg.safe.magSec=clamp(Number(e.target.value)||5,1,60);fillSafety();touch();});
-$('#safeSaveDef').onclick=()=>{store('mg-safe-def',cfg.safe);
-  $('#safeSaveDef').textContent='Saved ✓';setTimeout(()=>$('#safeSaveDef').textContent='Save as my defaults',1200);};
-$('#safeLoadDef').onclick=()=>{const d=load('mg-safe-def',null);
-  if(d){cfg.safe=normalize({safe:d}).safe;fillSafety();touch();}};
-$('#safeFactory').onclick=()=>{cfg.safe=defCfg().safe;fillSafety();touch();};
-
 /* ================= settings: LEDs ================= */
 function fillLed(){
   $('#l_mode').value=String(cfg.led.mode);
@@ -3165,25 +2350,6 @@ $('#l_min').addEventListener('change',e=>{cfg.led.dataMin=Number(e.target.value)
 $('#l_max').addEventListener('change',e=>{cfg.led.dataMax=Number(e.target.value)||100;touch();});
 $('#l_master').addEventListener('change',e=>{cfg.led.master=Number(e.target.value);touch();});
 $('#l_coil').addEventListener('change',e=>{cfg.led.coilBright=Number(e.target.value);touch();});
-
-/* ================= settings: sensors ================= */
-function fillSensors(){
-  const set=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=v;};
-  set('h_sc',cfg.hall.sens5c);set('h_sp',cfg.hall.sens5p);set('h_vcc',cfg.hall.vcc);
-  $('#h_ratio').checked=cfg.hall.ratio;
-  set('t_beta',cfg.therm.beta);set('t_r0',cfg.therm.r0);set('t_rs',cfg.therm.rs);
-  $('#t_top').checked=cfg.therm.top;
-  set('h_gap',cfg.coil.gap);
-}
-$('#h_sc').addEventListener('change',e=>{cfg.hall.sens5c=clamp(Number(e.target.value)||1.4,0.1,20);touch();});
-$('#h_sp').addEventListener('change',e=>{cfg.hall.sens5p=clamp(Number(e.target.value)||1.4,0.1,20);touch();});
-$('#h_vcc').addEventListener('change',e=>{cfg.hall.vcc=clamp(Number(e.target.value)||3.3,2.5,5.5);touch();});
-$('#h_ratio').addEventListener('change',e=>{cfg.hall.ratio=e.target.checked;touch();});
-$('#t_beta').addEventListener('change',e=>{cfg.therm.beta=clamp(Number(e.target.value)||3950,1000,8000);touch();});
-$('#t_r0').addEventListener('change',e=>{cfg.therm.r0=clamp(Number(e.target.value)||10,0.5,500);touch();});
-$('#t_rs').addEventListener('change',e=>{cfg.therm.rs=clamp(Number(e.target.value)||10,0.5,500);touch();});
-$('#t_top').addEventListener('change',e=>{cfg.therm.top=e.target.checked;touch();});
-$('#h_gap').addEventListener('change',e=>{cfg.coil.gap=clamp(Number(e.target.value)||2,0,20);touch();});
 
 /* ================= settings: probe ================= */
 function fillLink(){
@@ -3221,11 +2387,9 @@ $('#b_warnOn').addEventListener('change',e=>{cfg.bat.warnOn=e.target.checked;tou
 /* ================= settings: pins ================= */
 /* [key, label, analog?, optional?] - optional pins offer "not fitted", which is how a board says
    it simply has not got one. Only the coil drive and the three RGB legs are compulsory. */
-const PIN_DEFS=[['drive','Coil drive',false,false],['bat','Battery divider',true,true],
-  ['com','RGB common',false,true],['hallC','Hall center',true,true],['hallP','Hall perimeter',true,true],
-  ['thC','Thermistor coil',true,true],['thF','Thermistor MOSFET',true,true],
+const PIN_DEFS=[['drive','Coil drive',false,false],
   ['r','RGB red',false,false],['g','RGB green',false,false],['b','RGB blue',false,false],
-  ['coil','Coil LED',false,true]];
+  ['com','RGB common',false,true],['coil','Coil LED',false,true],['bat','Battery divider',true,true]];
 const PIN_ALL=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21],PIN_ADC=[1,2,3,4,5,6,7,8,9,10];
 /* Seeed XIAO ESP32S3 silkscreen -> GPIO, from the arduino-esp32 XIAO_ESP32S3 variant. The board
    prints D numbers, the firmware speaks GPIO, and the two do not line up - so both are shown.
@@ -3259,7 +2423,7 @@ function fillPins(){
 function pinCheck(){
   const v=PIN_DEFS.map(d=>cfg.pins[d[0]]).filter(p=>p>=0);   // unfitted pins claim no GPIO
   const dup=new Set(v).size!==v.length;
-  const adcBad=['hallC','hallP','thC','thF','bat'].some(k=>cfg.pins[k]>=0&&!PIN_ADC.includes(cfg.pins[k]));
+  const adcBad=cfg.pins.bat>=0&&!PIN_ADC.includes(cfg.pins.bat);
   $('#pinWarn').classList.toggle('show',dup||adcBad);
 }
 $('#p_coilLow').addEventListener('change',e=>{cfg.pins.coilLow=e.target.checked;touch();});
@@ -3521,7 +2685,7 @@ function fillAll(){
   $('#stagesOn').checked=cfg.ui.stagesOn;
   $('#stagesBody').classList.toggle('hide',!cfg.ui.stagesOn);
   $('#stagesOffNote').classList.toggle('hide',cfg.ui.stagesOn);
-  fillCoilInputs();fillBatt();fillLink();fillSafety();fillLed();fillSensors();fillPins();fillFilt();
+  fillCoilInputs();fillBatt();fillLink();fillLed();fillPins();
   slidersPaint();renderPlanInfo();renderPresets();
   MCACHE.key='';if(TAB==='coil')coilRecalc();
 }
@@ -3532,7 +2696,7 @@ addEventListener('pageshow',kick);
 addEventListener('focus',()=>{if(!document.hidden)kick();});
 addEventListener('online',kick);
 $('#connPill').onclick=()=>kick();
-addEventListener('resize',debounce(()=>{if(TAB==='coil')coilRecalc();if(TAB==='measure'){scopeDraw();foldDraw();specDraw();rtDraw();}},200));
+addEventListener('resize',debounce(()=>{if(TAB==='coil')coilRecalc();},200));
 /* The Measure tab's three live charts redraw every animation frame instead of only when a fetch
    lands - a real autoscale move then glides over several frames instead of jumping once per poll,
    and a canvas that resizes (rotation, a tab becoming visible) is repainted at once instead of
@@ -3540,7 +2704,6 @@ addEventListener('resize',debounce(()=>{if(TAB==='coil')coilRecalc();if(TAB==='m
    once the page is backgrounded, so this costs nothing off the Measure tab or with the tab hidden.
    Wrapped so a transient drawing bug can only skip a frame, never kill the loop permanently. */
 function measureRenderTick(){
-  if(TAB==='measure'&&DEV.on){try{scopeDraw();foldDraw();specDraw();}catch(e){}try{rtDraw();}catch(e){}}
   requestAnimationFrame(measureRenderTick);
 }
 requestAnimationFrame(measureRenderTick);

@@ -92,12 +92,11 @@ ck(pwFor(200,10000,0)===4999,'and the drive clamp agrees');
     document:{get hidden(){return hidden;}},
     TAB:'treat',ST:null,cfgRev:0,cfgPushing:0,
     clockBase:{t:0,at:0,run:false,total:0},
-    SCOPE:{ch:0,ms:1000,hold:false,wave:null,fold:null,spec:null},
     UPD:{busy:false},
     DEV:{on:true,fails:0,polling:false,rebooting:false,net:'ap',fail:false},
     CONN:{busy:false,since:0,n:0,t:0},
-    renderState:()=>{},renderMeasure:()=>{},renderPresets:()=>{},connRender:()=>{},
-    tempRecord:()=>{},cfgPull:()=>{},scopeDraw:()=>{},foldDraw:()=>{},specDraw:()=>{},
+    renderState:()=>{},renderPresets:()=>{},connRender:()=>{},cfgPull:()=>{},
+    ST:null,clockBase:{},
     fetch:path=>{
       inFlightNow++;if(inFlightNow>maxInFlight)maxInFlight=inFlightNow;
       if(fetchMode==='hang')return new Promise(()=>{});      // simulates WebKit socket wedged across sleep
@@ -128,10 +127,13 @@ ck(pwFor(200,10000,0)===4999,'and the drive clamp agrees');
     'const BUSY={n:0,since:0};',
     grab('hiPri'),
     'async function devConnect(){return false;}',
+    'function batRecord(){}',
+    'function cfgPullAction(){return "ignore";}',
+    'let cfgRev=0,cfgDirtyLocal=false,cfgPushing=0,lastUp=null;',
     grab('kick'),
-    'const POLL={timer:0,inFlight:false,wake:false,wakeMeasure:false,n:0,gen:0,startedAt:0,tickAt:0};',
-    grab('pollWake'),grab('pollKick'),grab('measureKick'),grab('pollTick'),grab('pollWatchdog'),
-    'this.__exp={api,hedged,hiPri,BUSY,POLL,kick,pollKick,measureKick,pollWatchdog};'
+    'const POLL={timer:0,inFlight:false,wake:false,n:0,gen:0,startedAt:0,tickAt:0};',
+    grab('pollWake'),grab('pollKick'),grab('pollTick'),grab('pollWatchdog'),
+    'this.__exp={api,hedged,hiPri,BUSY,POLL,kick,pollKick,pollWatchdog};'
   ].join('\n');
   vm.runInNewContext(snippet,ctx);
   const E=ctx.__exp;
@@ -179,8 +181,7 @@ ck(pwFor(200,10000,0)===4999,'and the drive clamp agrees');
 
   // 4) Rapid measureKick + pollKick bursts stay strictly single-flight
   maxInFlight=0;
-  ctx.TAB='measure';
-  for(let i=0;i<6;i++){E.measureKick();E.pollKick();}
+  for(let i=0;i<6;i++){E.pollKick();E.pollKick();}
   await stepTo(nowMs+1200);
   ck(maxInFlight<=1,'single-flight poller never has more than 1 request in flight (got '+maxInFlight+')');
 

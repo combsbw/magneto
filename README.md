@@ -64,24 +64,9 @@ ESP32-S3 has no ADC on them at all.
 - **Plans**: up to 5 stages (frequency, pulse width, length, LED color each), an optional repeat of
   a span of stages, timer chips or open-ended runs, and named setups stored on the board so every
   phone sees the same list.
-- **Measurement** (the authority - the coil model is a cross-check): 4-channel continuous DMA ADC
-  at ~80 kS/s total; per-channel zeroing with holdoff; peak / mean / RMS since clear; a min/max
-  decimated scope; a phase-folded pulse profile (sampling-scope style) with the RL model overlaid
-  for the microsecond edges; a 4096-point Hann FFT with sub-bin peak, amplitude and SNR; and the
-  measured field carried to the target depth through the coil model. The sampler and the FFT run on
-  their own core, away from Wi-Fi, so a busy page can never starve the ADC.
-- **Realtime chart** (Measure › Realtime): |B| and dB/dt for the center and perimeter sensors, each at
-  the face (measured) and at the target depth (through the coil model), in their own colors, as a
-  continuously scrolling min/max envelope at 1-30 s per screen. The scope has all four signals, spans
-  down to 500 µs and an optional trigger on the coil's rising edge; the pulse shape folds a chosen
-  window (50 µs to the whole period) around the edge against a fitted sample clock, so it resolves
-  microseconds from a 10 kS/s sampler.
-- **Signal filtering** (Measure › Signal filtering): a band-pass (high-pass and low-pass corners typed
-  in Hz, -3 dB at each, 12 dB/octave), a smoothing strength (Raw/Light/Medium/Heavy)
-  for the live field and dB/dt tiles, an optional mains-hum notch (50/60 Hz) applied to the signal
-  itself - ahead of the scope, the fold, the FFT and every stat, not a display-only overlay - and
-  spectrum frame averaging to pull a tone out of noise without slowing the measured-frequency readout.
-  Raw/off reproduces the firmware's original, unfiltered behavior exactly.
+
+
+
 - **Coil tab**: geometry editor (up to six pancake layers with independent turns and AWG, shared
   or per-layer width, circular or elliptical, open center, insulation) with a face-on view and a
   scaled cross-section drawing, exact loop-sum field model (elliptic integrals), inductance estimate
@@ -99,11 +84,10 @@ ESP32-S3 has no ADC on them at all.
   charge the pack is *actually* losing - so it follows the duty really being run. It stays blank
   until there is enough history to mean it. Capacity is configurable; it only turns the measured
   slope into a milliamp figure.
-- **Safety**: coil-face and MOSFET temperature limits plus dT/dt limits (defaults 110 °F / 140 °F /
-  20 °F/min), °F/°C in the UI. A trip kills the coil, latches across reboots, and needs an explicit
-  reset gated on a fresh in-range reading. Both the latch and the probe requirement are
-  configurable; bypassing the shutoff is possible and loudly flagged. A stuck-pin watchdog and a
-  probe-loss trip back it up.
+- **Safety**: the hardware owns it. Firmware keeps the one failure only firmware can cause - a
+  drive pin left on - as a latched stop that survives a reboot, plus the pulse-width ceiling that
+  makes a pulse always shorter than its own period.
+
 - **LEDs**: connectivity, update progress/result, idle, running (fixed color, stage colors /
   treatment sweep, or data feedback - temperature or field mapped blue→red), pause, finish and
   trip all have distinct patterns (legend in Settings › Status LEDs). The coil LED mirrors the
@@ -113,12 +97,7 @@ ESP32-S3 has no ADC on them at all.
   is not there at boot, or it disappears while the device is running, the device hosts the `Magneto`
   access point instead and the page explains why, so it is never stranded behind a network that
   moved. On the local network it answers at `http://magneto.local`.
-- **Magnet recovery**: hold a magnet on a zeroed hall sensor for a few seconds while the device is
-  on a local network and it saves "own access point" as its mode and restarts - a hardware way back
-  in when the network is gone. Threshold and hold time are in Settings › Safety, with a live field
-  readout. Only zeroed sensors are watched (an un-zeroed 49E can sit far enough off on its own
-  quiescent output to look like a magnet), and the field has to stay above the threshold the whole
-  time, so the coil's own pulses do not trigger it.
+
 - **Update**: one button. The board joins the Local Wi-Fi - or a separate update network, if you
   switch one on - pulls the newest build from this repo's `latest` release over verified HTTPS,
   flashes and restarts; progress and failure reasons on the LED. Local upload at `/update` and
