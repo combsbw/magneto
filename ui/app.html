@@ -324,6 +324,7 @@ details.fold>div{padding-bottom:11px}
       <div class="sub mt8" id="stageTxt"></div>
     </div>
     <div class="tripbox hide" id="tripBox"></div>
+    <div class="note bad hide" id="cfgErrNote"></div>
     <div class="note warn hide" id="probeNote">A thermistor is not answering, so the safety gate will refuse to
       start. Check the probes, or change the probe requirement under Settings &gt; Safety.</div>
     <div class="ctl">
@@ -823,7 +824,8 @@ function fmtSec(s){s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math
 function fmtUs(us){if(us>=1e6)return fmt(us/1e6,2)+' s';if(us>=1000)return fmt(us/1000,us>=10000?1:2)+' ms';return Math.round(us)+' µs';}
 function fmtUT(ut){const a=Math.abs(ut);if(a>=1e6)return[fmt(ut/1e6,2),'T'];if(a>=1000)return[fmt(ut/1000,a>=10000?1:2),'mT'];return[fmt(ut,a>=100?0:1),'µT'];}
 function fmtHzV(h){return h>=100?fmt(h,0):fmt(h,h>=10?1:2);}
-const debounce=(fn,ms)=>{let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms);};};
+const debounce=(fn,ms)=>{let t;const f=(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms);};
+  f.cancel=()=>clearTimeout(t);return f;};
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 function load(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch(e){return d;}}
 // two-tap confirm: first tap arms the button for 3 s (confirm() is unavailable on the embedded page)
@@ -1088,24 +1090,50 @@ function normalize(c){
     s.sec=clamp(Math.round(s.sec),0,21600);s.name=String(s.name||'').slice(0,20);}
   return o;}
 let cfg=normalize(load('mg-cfg-v1',null));
-let cfgRev=0,cfgPushing=0,cfgDirtyLocal=false;
+let cfgRev=0,cfgPushing=0,cfgDirtyLocal=false,cfgErr='',lastUp=null;
 const cfgLocal=debounce(()=>store('mg-cfg-v1',cfg),300);
 /* Settings are pushed after a pause, not on every slider tick: the whole config is one POST the
    board re-parses and re-applies, so sending it mid-drag is what used to make a drag feel heavy.
    Live frequency / pulse width go out separately and immediately as a tune. */
-const cfgPush=debounce(async()=>{
-  if(!DEV.on)return;
+/* The body is frozen when the POST goes out. Anything edited while it is in flight belongs to the
+   NEXT push, so the reply may only clear the dirty flag if the config still matches what was sent -
+   otherwise that edit is marked clean without ever having been sent, and the board never gets it. */
+async function cfgSend(body){
   cfgPushing++;
-  try{const r=await api('/api/config',{method:'POST',body:JSON.stringify(cfg)});
+  try{
+    const r=await api('/api/config',{method:'POST',body});
     if(r&&r.rev)cfgRev=r.rev;
-    cfgDirtyLocal=false;
-    if(r&&r.pins===false){$('#pinWarn').classList.add('show');}
-  }catch(e){}
-  cfgPushing--;
-},700);
+    if(body===JSON.stringify(cfg))cfgDirtyLocal=false;
+    if(r&&r.pins===false)$('#pinWarn').classList.add('show');
+    cfgErr='';
+    return true;
+  }catch(e){
+    cfgErr=e&&e.message?e.message:'failed';   // a silently dropped push is how settings "do not take"
+    return false;
+  }finally{cfgPushing--;}
+}
+const cfgPush=debounce(()=>{if(DEV.on)cfgSend(JSON.stringify(cfg));},700);
 function touch(){cfgDirtyLocal=true;cfgLocal();cfgPush();renderPlanInfo();renderPresets();}
+/* What a state reply means for our copy of the settings.
+   cfgRev counts up from 1 at every boot, so "different" is not "newer". A reply that crossed our
+   own POST carries the rev from before it, and a board that restarted carries a low one; treating
+   either as "the board has newer settings" is what used to pull the board's older config over an
+   edit just made - the revert. Pull only when the board is genuinely ahead, or when its uptime
+   went backwards (it restarted under us), and never over an edit that has not been sent yet.
+   Returns 'pull', 'adopt' (take the number, keep our settings) or 'ignore'. */
+function cfgPullAction(o){
+  const rev=o.rev;
+  if(!rev)return 'ignore';
+  if(!o.have)return 'adopt';                                  // first reply: just learn the number
+  const rebooted=o.lastUp!==null&&o.lastUp!==undefined&&typeof o.up==='number'&&o.up<o.lastUp;
+  if(!(rev>o.have||rebooted))return 'ignore';                 // stale or equal: our copy still stands
+  if(o.dirty||o.pushing)return 'ignore';                      // our unsent edit is the newer one
+  return 'pull';
+}
 async function cfgPull(){
+  if(cfgDirtyLocal||cfgPushing)return;          // an edit of ours is newer than anything on the board
   const r=await apiQuiet('/api/config');
+  if(cfgDirtyLocal||cfgPushing)return;          // ... and it may have been made while we were asking
   if(r&&Object.keys(r).length){cfg=normalize(r);store('mg-cfg-v1',cfg);cfgDirtyLocal=false;fillAll();}
   else if(r!==null){cfgPush();}       // a fresh board: seed it with our local settings
 }
@@ -1459,6 +1487,11 @@ function renderState(){
       (s.trip>=1&&s.trip<=4?' Let it cool: the reset only takes once a fresh reading is back under the limit.':'');}
   else tb.classList.add('hide');
   $('#probeNote').classList.toggle('hide',!(s&&idle&&cfg.safe.on&&cfg.safe.needProbe&&(!s.okc||!s.okf)));
+  const ce=$('#cfgErrNote');
+  ce.classList.toggle('hide',!cfgErr);
+  if(cfgErr)ce.innerHTML='<b>The device did not accept these settings'+
+    (cfgErr==='run'?' while a treatment is running.</b> Pin changes are refused on a live coil - stop first.'
+                   :'.</b> ('+cfgErr+') Your edits are still here and will be sent again.');
   // live tiles
   if(s){
     const b0=fmtUT(s.b0);$('#lvB0').innerHTML=b0[0]+'<small>'+b0[1]+'</small>';
@@ -1580,8 +1613,13 @@ async function pollTick(){
             DEV.fails=0;DEV.net=j.net||'';DEV.fail=!!j.fail;
             clockBase={t:j.t,at:Date.now(),run:j.s==='run',total:j.total};
             tempRecord(j);
-            if(j.rev&&cfgRev&&j.rev!==cfgRev&&!cfgPushing){cfgRev=j.rev;cfgPull();}
-            else if(j.rev&&!cfgRev)cfgRev=j.rev;
+            if(j.rev){
+              const act=cfgPullAction({rev:j.rev,up:j.up,have:cfgRev,lastUp,
+                                       dirty:cfgDirtyLocal,pushing:cfgPushing>0});
+              if(act!=='ignore')cfgRev=j.rev;
+              if(act==='pull')cfgPull();
+            }
+            lastUp=typeof j.up==='number'?j.up:lastUp;
             if(!was||was.s!==j.s)renderPresets();
             connRender();
           }
@@ -1669,8 +1707,9 @@ $('#btnStart').onclick=async()=>{
   // The plan only has to be pushed when it has actually changed since the last push, so the common
   // case - press Start with nothing edited - is a single round trip instead of two.
   if(cfgDirtyLocal){
-    await hiPri(api('/api/config',{method:'POST',body:JSON.stringify(cfg)})
-      .then(r=>{if(r&&r.rev)cfgRev=r.rev;cfgDirtyLocal=false;}).catch(()=>{}));
+    cfgPush.cancel();                     // the queued copy would otherwise land seconds into the run
+    const ok=await hiPri(cfgSend(JSON.stringify(cfg)));
+    if(!ok){cfgPush();renderState();return;}   // do not start on settings the board never accepted
   }
   cmd('start');
 };

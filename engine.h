@@ -139,6 +139,19 @@ inline int buildWindows(const Plan& p, Window* w, double* total) {
   return nw;
 }
 
+// Two plans are the same when every enabled stage and the repeat span match. A settings push that
+// changes nothing else must not rebuild a running plan: rebuilding renumbers the windows, which
+// strands a live slider override and can end a run early.
+inline bool sameStage(const Stage& a, const Stage& b) {
+  return a.on == b.on && a.hz == b.hz && a.pwUs == b.pwUs && a.sec == b.sec &&
+         a.col.r == b.col.r && a.col.g == b.col.g && a.col.b == b.col.b;
+}
+inline bool samePlan(const Plan& a, const Plan& b) {
+  if (a.n != b.n || a.repFrom != b.repFrom || a.repTo != b.repTo || a.repN != b.repN) return false;
+  for (int i = 0; i < a.n; i++) if (!sameStage(a.st[i], b.st[i])) return false;
+  return true;
+}
+
 enum State : uint8_t { ST_IDLE = 0, ST_RUN, ST_PAUSE, ST_DONE, ST_TRIP };
 
 inline const char* stateName(State s) {
@@ -170,6 +183,7 @@ struct Engine {
   void configure(const Plan& p) {
     plan = p;
     nWin = buildWindows(plan, win, &total);
+    tuneWin = -1;        // the windows were just renumbered; a stale override would hit the wrong one
   }
 
   double elapsed(int64_t now) const {

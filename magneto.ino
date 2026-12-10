@@ -192,10 +192,17 @@ static void ledTask(void*) {
 }
 
 // ---- settings storage ---------------------------------------------------------------------------------------------
+// Writing NVS stalls the ADC DMA, so the sampler is re-armed afterwards. Both halves are poison
+// during a treatment: the bounce costs a thermistor window, that window going stale reads as a
+// missing probe, and the probe trip then stops the coil ~5 s after an otherwise ordinary settings
+// save. The write waits for the coil to stop (see loop()); if one is forced through anyway - a
+// reboot, an update, the magnet hatch - the re-arm is deferred to senseBounceDue.
+static bool senseBounceDue = false;
 static void cfgSaveNow() {
   prefs.putBytes("cfg", cfgRaw.c_str(), cfgRaw.length());
   cfgDirty = false;
-  senseBounce();
+  if (coilRunning()) senseBounceDue = true;
+  else senseBounce();
 }
 
 static void cfgLoad() {
@@ -364,8 +371,9 @@ static void handleConfigPost() {
     sendJson(409, "{\"ok\":false,\"err\":\"run\"}");      // never rewire a live coil
     return;
   }
+  bool planChanged = !mg::samePlan(c.plan, cfg.plan);
   cfg = c;
-  eng.configure(cfg.plan);
+  if (planChanged) eng.configure(cfg.plan);     // rebuilding an unchanged plan would strand a live tune
   UNLOCK();
   if (pinsChanged) applyHardware();
   else {
@@ -374,13 +382,14 @@ static void handleConfigPost() {
     senseSetCal(cal);
     applyFilt();
   }
-  if (body != cfgRaw) {
+  const bool changed = body != cfgRaw;
+  if (changed) {
     cfgRaw = body;
     cfgDirty = true;
     cfgDirtyAt = millis();
   }
   lastApiMs = millis();
-  cfgRev++;
+  if (changed) cfgRev++;                        // an identical push must not make the page re-pull
   char buf[64];
   snprintf(buf, sizeof buf, "{\"ok\":true,\"rev\":%lu,\"pins\":%s}", (unsigned long)cfgRev, pinsOk ? "true" : "false");
   sendJson(200, buf);
@@ -1025,7 +1034,10 @@ static void magWatch(const SenseSnap& s, uint32_t ms) {
   static uint32_t lastMs = 0;
   uint32_t dt = lastMs ? ms - lastMs : 0;
   lastMs = ms;
-  if (!magArmed(s) || otaBusy || updPhase || rebootAtMs) { magHoldMs = 0; magPeak = 0; return; }
+  // The coil's own field is not a magnet. At low duty the unfiltered trace falls back between
+  // pulses, but a wide pulse keeps it up and every look lands over the threshold - which would
+  // reboot the board mid-treatment. Only watch while the coil is parked.
+  if (!magArmed(s) || coilRunning() || otaBusy || updPhase || rebootAtMs) { magHoldMs = 0; magPeak = 0; return; }
   float b = 0;                                    // only channels with a stored zero are believed
   // the unfiltered field: a band-pass high-pass would take a held magnet's steady field out entirely
   if (s.zeroed0 && fabsf(s.br0) > b) b = fabsf(s.br0);
@@ -1230,7 +1242,10 @@ void loop() {
     mdnsPoke();
   }
   if (updStartAt && (int32_t)(millis() - updStartAt) >= 0) { updStartAt = 0; runWebUpdate(); }
-  if (cfgDirty && millis() - cfgDirtyAt > 2000) cfgSaveNow();
+  // Settings live in RAM and are served from there, so waiting for the coil to stop costs nothing
+  // the page can see - and it keeps a flash write out of a running treatment entirely.
+  if (cfgDirty && millis() - cfgDirtyAt > 2000 && !coilRunning()) cfgSaveNow();
+  if (senseBounceDue && !coilRunning()) { senseBounceDue = false; senseBounce(); }
   if (rebootAtMs && (int32_t)(millis() - rebootAtMs) >= 0) {
     if (cfgDirty) cfgSaveNow();
     coilOff();

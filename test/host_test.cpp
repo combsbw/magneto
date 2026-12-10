@@ -149,6 +149,32 @@ static void testEngine() {
   CHECK(e.state == mg::ST_DONE);
 }
 
+// A settings push that changes nothing must leave a running plan - and its live tune - alone.
+static void testSamePlan() {
+  mg::Plan a;
+  a.n = 2;
+  a.st[0] = mg::Stage{true, 10, 100, 60, {1, 2, 3}};
+  a.st[1] = mg::Stage{true, 20, 50, 30, {4, 5, 6}};
+  mg::Plan b = a;
+  CHECK(mg::samePlan(a, b));
+  b.st[1].pwUs = 51;                       CHECK(!mg::samePlan(a, b));
+  b = a; b.st[0].col.g = 9;                CHECK(!mg::samePlan(a, b));
+  b = a; b.repN = 3;                       CHECK(!mg::samePlan(a, b));
+  b = a; b.n = 1;                          CHECK(!mg::samePlan(a, b));
+  // stages past n are not part of the plan
+  b = a; b.st[3] = mg::Stage{true, 99, 9, 9, {0, 0, 0}};  CHECK(mg::samePlan(a, b));
+
+  // configure() drops a live override, because it renumbers the windows the override indexes into
+  mg::Engine e;
+  e.configure(a);
+  int64_t us = 1000000;
+  CHECK(e.start(us));
+  CHECK(e.tune(us, 25.f, 40.f));
+  CHECK(e.tuneWin >= 0);
+  e.configure(a);
+  CHECK(e.tuneWin == -1);
+}
+
 static void testConfig() {
   const char* js =
     "{\"pins\":{\"drive\":7,\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"r\":5,\"g\":6,\"b\":8,\"coil\":9,\"anode\":true,\"coilLow\":false},"
@@ -567,6 +593,7 @@ int main() {
   testTuneCap();
   testWindows();
   testEngine();
+  testSamePlan();
   testConfig();
   testFilt();
   testBand();

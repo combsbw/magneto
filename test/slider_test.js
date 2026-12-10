@@ -184,6 +184,29 @@ ck(pwFor(200,10000,0)===4999,'and the drive clamp agrees');
   await stepTo(nowMs+1200);
   ck(maxInFlight<=1,'single-flight poller never has more than 1 request in flight (got '+maxInFlight+')');
 
+  // 5) The settings round-trip: a reply must never pull the board's older config over our edit
+  console.log('--- a state reply only re-pulls settings when the board is genuinely ahead ---');
+  eval(grab('cfgPullAction'));
+  const A=(o)=>cfgPullAction(o);
+  ck(A({rev:5,up:10,have:0,lastUp:null,dirty:false,pushing:false})==='adopt',
+     'the first reply just learns the rev');
+  ck(A({rev:5,up:20,have:5,lastUp:10,dirty:false,pushing:false})==='ignore',
+     'an equal rev changes nothing');
+  ck(A({rev:4,up:20,have:5,lastUp:10,dirty:false,pushing:false})==='ignore',
+     'a stale reply that crossed our POST is ignored, not pulled');   // the revert bug
+  ck(A({rev:6,up:20,have:5,lastUp:10,dirty:false,pushing:false})==='pull',
+     'a genuinely newer rev is pulled');
+  ck(A({rev:6,up:20,have:5,lastUp:10,dirty:true,pushing:false})==='ignore',
+     'an unsent local edit is never overwritten');
+  ck(A({rev:6,up:20,have:5,lastUp:10,dirty:false,pushing:true})==='ignore',
+     'a push in flight is never overwritten');
+  ck(A({rev:1,up:2,have:9,lastUp:400,dirty:false,pushing:false})==='pull',
+     'a reboot (uptime went backwards) re-pulls even though the rev is lower');
+  ck(A({rev:1,up:2,have:9,lastUp:400,dirty:true,pushing:false})==='ignore',
+     'even after a reboot, an unsent edit wins');
+  ck(A({rev:0,up:5,have:3,lastUp:1,dirty:false,pushing:false})==='ignore',
+     'no rev in the reply means no decision');
+
   console.log(fail?fail+' failure(s)':'all slider & poller checks passed');
   process.exit(fail?1:0);
 })();
