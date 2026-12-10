@@ -21,21 +21,28 @@ here and in Settings › Pins; the D column is the Seeed XIAO ESP32S3 silkscreen
 
 | Function | Pin (XIAO) | GPIO | Notes |
 |---|---|---|---|
-| Coil drive | D8 | 7 | TC4420 → IRFB4410 low-side, 24 V coil rail. **HIGH = coil on**, idles LOW with a pulldown. Flyback: 2× 1.5KE33CA TVS in parallel across the coil (≈33 V clamp). |
-| 49E hall, coil center | D0 | 1 | ADC1. Sensor fed from 3V3 (5 V would exceed the pin). |
-| 49E hall, coil perimeter | D1 | 2 | ADC1 |
-| 10k NTC, coil face | D2 | 3 | ADC1, 10k divider to 3V3. Also an ESP32-S3 strapping pin. |
-| 10k NTC, MOSFET | D3 | 4 | ADC1, 10k divider to 3V3 |
-| Status RGB R / G / B | D4 / D5 / D9 | 5 / 6 / 8 | Common anode hardwired to 3V3; series resistor per leg |
-| Coil-rim LED | D10 | 9 | Single color, series resistor |
+| Coil drive | D8 | 7 | TC4420 → IRLZ44N low-side, 24 V coil rail. **HIGH = coil on**, idles LOW with a pulldown. Flyback: TVS diodes across the coil (2× 1.5KE33CA by default, 33 V breakdown each) |
+| Status RGB red | D5 | 6 | Common anode; series resistor per leg |
+| Status RGB green | D3 | 4 | |
+| Status RGB blue | D2 | 3 | Also an ESP32-S3 strapping pin |
+| RGB common anode | D4 | 5 | Driven HIGH. Set it to *not fitted* if the common is wired to 3V3 instead |
+| Battery divider | D0 | 1 | ADC1. 100k/100k 1% from pack + to ground, midpoint here. Fit **100 nF midpoint to ground**: a 50 kΩ source reads several percent low on this ADC otherwise |
+
+Everything else is optional and defaults to *not fitted*: the two 49E hall sensors, the two 10k
+NTC thermistors and the coil-rim LED. Sensing has moved to the measurement probe, which reports
+over ESP-NOW; see **The measurement probe** below for what that means for thermal safety.
 
 That is the XIAO ESP32S3's whole usable header. D6 and D7 (GPIO 43/44) are the USB-serial pair and
 are not offered; GPIO 21 is the on-board user LED. GPIOs with no D number are not on the XIAO
 header, though other ESP32-S3 boards break them out, and the firmware still allows them.
 
-Every pin is remappable from Settings › Pins (hall sensors and thermistors must stay on GPIO 1-10,
-the ADC1 pins). Pin changes are refused while the coil runs, and a bad combination falls back to
-the defaults instead of bricking the board.
+Every pin is remappable from Settings › Pins. Anything analog - hall sensors, thermistors, the
+battery divider - must stay on GPIO 1-10, the ADC1 pins. Pin changes are refused while the coil
+runs, and a bad combination falls back to the defaults instead of bricking the board. A pin set to
+*not fitted* claims no GPIO, so a board that has not got one costs nothing.
+
+**D6 and D7 (GPIO 43/44) cannot carry anything analog** - they are the USB-serial pair and the
+ESP32-S3 has no ADC on them at all.
 
 ## What it does
 
@@ -79,8 +86,19 @@ the defaults instead of bricking the board.
   or per-layer width, circular or elliptical, open center, insulation) with a face-on view and a
   scaled cross-section drawing, exact loop-sum field model (elliptic integrals), inductance estimate
   (self + Maxwell mutual), RL pulse prediction, induced-E/EMF at depth, and the formulas in MathML.
-  Measured L and R override the estimates; elliptical turns are modeled as area-equivalent circles.
-  The TVS clamp voltage sets the flyback decay in the pulse model.
+  Measured values are the authority: a measured total loop resistance replaces the whole sum, a
+  measured coil resistance replaces the geometry estimate, and a measured inductance replaces its
+  estimate. Elliptical turns are modeled as area-equivalent circles. The flyback is modeled as N
+  parallel TVS diodes - each carries i/N, so the clamp is Vbr + (i/N)·Rdyn and the off leg gets its
+  own, much shorter, time constant. That is where most of the dB/dt comes from, and the page warns
+  when the predicted **peak** current runs past what the fitted diodes can absorb: all of it
+  commutates into the clamp at turn-off, and a TVS driven past its pulse rating fails short.
+- **Battery**: pack voltage through the divider, charge from a piecewise lithium discharge curve
+  (a 3.7 V cell is flat across its middle, where a straight 3.0-4.2 V line is worst), IR-sag
+  compensation from the coil model's predicted current, and a runtime projection fitted from the
+  charge the pack is *actually* losing - so it follows the duty really being run. It stays blank
+  until there is enough history to mean it. Capacity is configurable; it only turns the measured
+  slope into a milliamp figure.
 - **Safety**: coil-face and MOSFET temperature limits plus dT/dt limits (defaults 110 °F / 140 °F /
   20 °F/min), °F/°C in the UI. A trip kills the coil, latches across reboots, and needs an explicit
   reset gated on a fresh in-range reading. Both the latch and the probe requirement are
@@ -117,18 +135,45 @@ the defaults instead of bricking the board.
 
 ```
 make deps     # arduino-cli + esp32 core 2.0.17
-make build    # compiles ui/app.html -> webui.h, certwindow.h, then the sketch (esp32:esp32:esp32s3, CDC on boot)
+make build    # compiles ui/app.html -> webui.h, then the sketch
 make flash    # USB
 make ota      # over Wi-Fi
 make test     # host tests: engine, settings parser, update helpers, and the slider/ceiling contract
 make ui       # rebuild webui.h after editing ui/app.html or the icon
 ```
 
+The partition scheme is `min_spiffs`: 1.9 MB per app slot with OTA kept, on a 4 MB module as well
+as an 8 MB one. **Changing the partition table needs a USB flash - OTA cannot move it** - and the
+filesystem partition moves in the process, so saved setups are cleared once. Settings live in NVS,
+which does not move, and survive.
+
 `ui/app.html` is the single UI source. `tools/embed_ui.py` gzips it into `webui.h` along with the
 icon (`tools/make_icons.py`, a 32-colour PNG kept small because it lives in flash) and the web
 manifest, which the board serves at `/`, `/icon.png` and `/manifest.webmanifest`. CI compiles every
 push, runs the host tests, checks `webui.h` is current, and refreshes the `latest` release with
 `magneto.ota.bin` (update through the page) and `magneto.full.bin` (first USB flash at 0x0).
+
+## The measurement probe
+
+A second ESP32-S3 does the measuring and reports over **ESP-NOW** - connectionless, and it keeps
+working when the network does not, which is why the safety path can lean on it. Frames carry a
+sequence number and a CRC, and the controller tracks freshness: telemetry that has stopped
+arriving is not telemetry saying everything is fine.
+
+- **Pairing is first-come and then sticky.** The first probe heard is adopted and its address kept,
+  so a second one switched on nearby cannot quietly take over a running treatment's safety source.
+  Settings › Measurement probe can forget it (refused while the coil runs).
+- **Temperatures come from whichever sources are real**, and the hotter of local and remote wins,
+  so adding a source only ever makes the safety gate stricter.
+- **A required link going quiet is its own trip.** The page says the probe went quiet rather than
+  blaming a temperature nobody measured.
+- **Both boards must be on the same Wi-Fi channel.** ESP-NOW rides the channel Wi-Fi is already
+  using, so a controller hosting its own access point and a probe joined to a router will never
+  hear each other. The Probe card shows the channel in use, because that failure is otherwise
+  invisible.
+
+With no thermistors fitted locally and no probe paired, **nothing is watching the coil** except the
+timer, the duty ceiling and the stuck-pin watchdog. The page says so.
 
 ## Notes
 
