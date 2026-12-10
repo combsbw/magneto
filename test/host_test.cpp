@@ -298,7 +298,7 @@ static void testLink() {
 
 static void testConfig() {
   const char* js =
-    "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"coil\":-1,\"bat\":1,\"anode\":true,\"coilLow\":false},"
+    "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":1,\"anode\":true},"
     "\"run\":{\"stages\":[{\"on\":true,\"hz\":12.3,\"pw\":55,\"sec\":120,\"col\":\"#ff8800\"},{\"on\":true,\"hz\":7,\"pw\":1000,\"sec\":60}],"
     "\"rFrom\":0,\"rTo\":1,\"rN\":2},"
     "\"max\":{\"hz\":100,\"pw\":5000},"
@@ -310,7 +310,6 @@ static void testConfig() {
   CHECK(mg::cfgFromJson(js, strlen(js), c, &pinsOk));
   CHECK(pinsOk);
   CHECK(c.pins.drive == 7 && c.pins.com == 5 && c.pins.bat == 1);
-  CHECK(c.pins.coil == -1 && !mg::pinFitted(c.pins.coil));
   CHECK(c.plan.n == 2);
   CHECK(near(c.plan.st[0].hz, 12.3, 1e-4));
   CHECK(near(c.plan.st[0].col.r, 255) && near(c.plan.st[0].col.g, 136));
@@ -329,11 +328,11 @@ static void testConfig() {
 
   // a config written before com/bat existed describes a board without them - it must not inherit
   // the defaults, because those could collide with a pin it already uses
-  const char* oldCfg = "{\"pins\":{\"drive\":7,\"r\":5,\"g\":6,\"b\":8,\"coil\":9}}";
+  const char* oldCfg = "{\"pins\":{\"drive\":7,\"r\":5,\"g\":6,\"b\":8}}";
   CHECK(mg::cfgFromJson(oldCfg, strlen(oldCfg), c, &pinsOk));
   CHECK(pinsOk);
   CHECK(c.pins.com == -1 && c.pins.bat == -1);
-  CHECK(c.pins.r == 5 && c.pins.coil == 9);
+  CHECK(c.pins.r == 5);
 
   // the battery divider is analog and cannot share a pin
   const char* badBat = "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":18}}";

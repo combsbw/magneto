@@ -1,4 +1,4 @@
-// leds.h - the status RGB (common anode on 3V3) and the coil-rim LED.
+// leds.h - the status RGB.
 //
 // Rendered at 250 Hz from their own task so patterns stay smooth while the web server is busy.
 // Language of the patterns (documented in the UI too):
@@ -11,8 +11,7 @@
 //   slow fade pulsate        treatment running - fixed color, stage colors, or data feedback
 //   amber double-blink       paused
 //   green triple pulse       treatment finished
-//   red blinks, N then gap   safety trip, N = reason (1 coil temp, 2 FET temp, 3 coil rate, 4 FET rate, 5 stuck pin, 6 probe)
-// The coil LED mirrors the treatment envelope and the pause/trip blinks; it stays dark otherwise.
+//   red blinks, then a gap   the drive pin was found stuck on
 #pragma once
 #include "config.h"
 

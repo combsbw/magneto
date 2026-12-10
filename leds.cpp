@@ -14,22 +14,19 @@ static const int PWM_MAX = (1 << PWM_BITS) - 1;
 static const int COM_CH = 4;        // the common rail gets its own channel, for the soft start
 
 static int8_t gRgbPin[3] = {-1, -1, -1};
-static int8_t gCoilPin = -1, gComPin = -1;
-static bool gAnode = true, gCoilLow = false;
+static int8_t gComPin = -1;
+static bool gAnode = true;
 static bool gLive = false;
 static bool gComOn = false;
 
 void ledsApply(const mg::Pins& p) {
   if (gLive) {
     for (int i = 0; i < 3; i++) { ledcDetachPin(gRgbPin[i]); pinMode(gRgbPin[i], INPUT); }
-    if (gCoilPin >= 0) { ledcDetachPin(gCoilPin); pinMode(gCoilPin, INPUT); }
     if (gComPin >= 0) { ledcDetachPin(gComPin); pinMode(gComPin, INPUT); }
   }
   gRgbPin[0] = p.r; gRgbPin[1] = p.g; gRgbPin[2] = p.b;
-  gCoilPin = p.coil;
   gComPin = p.com;
   gAnode = p.anode;
-  gCoilLow = p.coilLow;
   for (int i = 0; i < 3; i++) {
     ledcSetup(i, PWM_FREQ, PWM_BITS);
     ledcAttachPin(gRgbPin[i], i);
@@ -47,11 +44,6 @@ void ledsApply(const mg::Pins& p) {
     gpio_set_drive_capability((gpio_num_t)gComPin, GPIO_DRIVE_CAP_3);
   }
   gComOn = false;
-  if (gCoilPin >= 0) {                        // a board without a coil-rim LED just has none
-    ledcSetup(3, PWM_FREQ, PWM_BITS);
-    ledcAttachPin(gCoilPin, 3);
-    ledcWrite(3, gCoilLow ? PWM_MAX : 0);
-  }
   gLive = true;
 }
 
@@ -65,13 +57,6 @@ static void rgbWrite(const Rgb& c, float b, float master) {
     if (gAnode) d = PWM_MAX - d;
     ledcWrite(i, d);
   }
-}
-
-static void coilWrite(float b) {
-  if (!gLive || gCoilPin < 0) return;
-  int d = (int)(powf(clampf(b, 0.f, 1.f), mg::GAMMA_F) * PWM_MAX + 0.5f);
-  if (gCoilLow) d = PWM_MAX - d;
-  ledcWrite(3, d);
 }
 
 // Bring the common rail up (or down). The ramp is ~200 ms, which is slow enough that the supply
@@ -93,10 +78,7 @@ void ledsPower(bool on) {
 
 bool ledsPowered() { return gComOn; }
 
-void ledsDark() {
-  rgbWrite(Rgb{0, 0, 0}, 0, 0);
-  coilWrite(0);
-}
+void ledsDark() { rgbWrite(Rgb{0, 0, 0}, 0, 0); }
 
 static float breathe(uint32_t ms, uint32_t period) {
   return 0.3f + 0.25f * sinf((float)(ms % period) / (float)period * mg::TAU_F);
@@ -144,9 +126,8 @@ static void updLeds(uint8_t ph, uint8_t pct, uint8_t err, uint32_t ms, Rgb* c, f
 void ledsRender(const mg::Config& cfg, const LedInput& in, int64_t nowUs) {
   uint32_t ms = (uint32_t)(nowUs / 1000);
   float master = cfg.led.master / 100.f;
-  float coilMaster = cfg.led.coilBright / 100.f;
   Rgb c{0, 0, 0};
-  float b = 0, coilB = 0;
+  float b = 0;
 
   if (in.updPhase) {
     updLeds(in.updPhase, in.updPct, in.updErr, ms, &c, &b);
@@ -160,13 +141,11 @@ void ledsRender(const mg::Config& cfg, const LedInput& in, int64_t nowUs) {
     uint32_t n = in.trip ? in.trip : 1, cyc = n * 350 + 1400, t = ms % cyc;
     c = Rgb{255, 31, 45};
     b = (t < n * 350 && (t % 350) < 150) ? 1.f : 0.05f;
-    coilB = b * 0.5f;
   } else if (in.state == mg::ST_PAUSE) {
     uint32_t t = ms % 1600;
     bool onBlink = t < 120 || (t >= 260 && t < 380);
     c = Rgb{255, 170, 0};
     b = onBlink ? 0.9f : 0.08f;
-    coilB = onBlink ? 0.5f : 0.f;
   } else if (in.state == mg::ST_DONE) {
     uint32_t t = ms % 3000;
     c = Rgb{60, 230, 130};
@@ -190,7 +169,6 @@ void ledsRender(const mg::Config& cfg, const LedInput& in, int64_t nowUs) {
       c = (in.stage >= 0 && cfg.plan.n > 1) ? cfg.plan.st[in.stage].col : cfg.led.col;
     }
     b = env;
-    coilB = env;
   } else {
     // idle: a quiet pulse; steadier and tinted once a phone is on the line
     if (in.client) { c = cfg.led.col; b = 0.10f + 0.04f * sinf((float)(ms % 5000) / 5000.f * mg::TAU_F); }
@@ -198,5 +176,4 @@ void ledsRender(const mg::Config& cfg, const LedInput& in, int64_t nowUs) {
   }
 
   rgbWrite(c, b, master);
-  coilWrite(coilB * coilMaster);
 }

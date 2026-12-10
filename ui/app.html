@@ -585,8 +585,6 @@ details.fold>div{padding-bottom:11px}
       <input class="num" id="l_max" type="number" step="1"></div>
     <div class="row"><div class="lbl">Status LED brightness</div>
       <input type="range" id="l_master" min="5" max="100" step="5" style="flex:1"></div>
-    <div class="row"><div class="lbl">Coil LED brightness</div>
-      <input type="range" id="l_coil" min="0" max="100" step="5" style="flex:1"></div>
     <details class="fold"><summary>LED pattern language</summary><div class="small mut" id="ledLegend"></div></details>
   </div>
 </div>
@@ -643,8 +641,6 @@ details.fold>div{padding-bottom:11px}
       not offered. GPIOs with no D number are not on the XIAO header, though other ESP32-S3 boards break them out.</div>
     <div class="note bad pinwarn" id="pinWarn">A pin is used twice, or a sensor is on a pin without ADC.
       The board keeps its previous wiring until this is fixed.</div>
-    <div class="row mt8"><div class="lbl">Coil LED is active-low</div>
-      <span class="switch"><input type="checkbox" id="p_coilLow"><i></i></span></div>
     <div class="row"><div class="lbl">Status RGB is common-anode</div>
       <span class="switch"><input type="checkbox" id="p_anode"><i></i></span></div>
     <div class="note small">GPIO 1–10 carry the ADC: the two hall sensors and the two thermistors must live
@@ -884,7 +880,7 @@ function hzFor(hz){const c=cfg.max.hz;let v=clamp(Math.round(hz*10)/10,0,HZ_MAX)
 const AWGS=[8,10,12,14,16,18,20,22,24];
 function defCfg(){return{
   // XIAO silkscreen: drive D8, RGB R=D5 G=D3 B=D2 with the common anode on D4, battery on D0.
-  pins:{drive:7,r:6,g:4,b:3,com:5,coil:-1,bat:1,anode:true,coilLow:false},
+  pins:{drive:7,r:6,g:4,b:3,com:5,bat:1,anode:true},
   run:{stages:[
     {on:true,hz:10,pw:100,sec:1800,col:'#50c8ff',name:''},
     {on:false,hz:20,pw:100,sec:600,col:'#49e0b8',name:''},
@@ -895,7 +891,7 @@ function defCfg(){return{
   max:{hz:0,pw:0},
   bat:{on:true,rTop:100,rBot:100,mAh:1100,esr:0.15,adcLoad:0,loadA:0,floor:0.03,warnOn:true,warnMin:10},
   link:{on:true,required:true,lostSec:3},
-  led:{mode:0,col:'#50c8ff',master:80,dataSrc:0,dataMin:70,dataMax:110,coilBright:100},
+  led:{mode:0,col:'#50c8ff',master:80,dataSrc:0,dataMin:70,dataMax:110},
   coil:{layers:[{t:45,awg:20},{t:22,awg:12}],rin:0.75,ry:0.75,sameW:true,ins:0.3,washer:true,
     v:24,luh:0,rm:0,rds:10,vf:33,tvsN:2,tvsR:0.39,tvsIpp:32.8,rTot:0,depth:2,gap:2},
   ui:{stagesOn:false,timerMin:30,lockHz:false,lockPw:false}
@@ -1467,7 +1463,7 @@ setInterval(()=>{if(clockBase.run)renderState();},500);
 const BATH=[];                       // {at, soc, v}
 let batHistAt=0;
 function batRecord(s){
-  if(!s||!s.bok)return;
+  if(!s||!s.bok)return;   // never trend a reading the device says is not real
   const now=Date.now();
   if(now-batHistAt<5000)return;      // one point per 5 s: an hour fits in 720
   batHistAt=now;
@@ -1481,9 +1477,28 @@ function fmtLeft(sec){
 }
 function renderBattery(){
   const card=$('#batCard'),s=ST;
-  const on=!!(s&&s.bok&&cfg.bat.on);
-  card.classList.toggle('hide',!on);
-  if(!on)return;
+  if(!s||!cfg.bat.on){card.classList.add('hide');return;}
+  card.classList.remove('hide');
+  const bad=$('#batWarn');
+  // A divider that is not connected reads as a few millivolts. Saying "0%" there is a lie that
+  // looks exactly like a flat pack, so say what was actually measured and on which pin.
+  if(!s.bok){
+    $('#batGfx').classList.add('hide');
+    $('#batLeft').textContent='No reading';
+    $('#batSub').textContent='GPIO '+s.bgpio+' measured '+fmt(s.bpin,3)+' V';
+    $('#batRate').textContent='';
+    $('#batSrc').textContent='';
+    bad.classList.remove('hide');
+    bad.innerHTML=(s.bpin<0.15
+      ?'<b>Nothing on the divider.</b> GPIO '+s.bgpio+' is sitting at '+fmt(s.bpin,3)+' V, which is what an '+
+       'unconnected pin reads. Check the divider midpoint is wired to that pin and that its lower leg '+
+       'reaches ground - and that Settings &gt; Pins names the pin the wire is actually on.'
+      :'<b>The divider is reading at the rail.</b> GPIO '+s.bgpio+' is at '+fmt(s.bpin,3)+' V. With a 1S pack '+
+       'a 100k/100k divider should sit near 1.5-2.1 V; this looks like the pin is tied high or the lower '+
+       'leg is open.');
+    return;
+  }
+  $('#batGfx').classList.remove('hide');
   const pct=clamp(s.bs*100,0,100);
   const gfx=$('#batGfx');
   gfx.querySelector('i').style.width=(clamp(pct,2,100)*0.94)+'%';
@@ -1492,47 +1507,42 @@ function renderBattery(){
   gfx.classList.toggle('low',pct<15&&!charging);
   gfx.classList.toggle('warn',pct>=15&&pct<35&&!charging);
   gfx.classList.toggle('chg',charging);
-  $('#batSrc').textContent=fmt(s.bv,2)+' V';
-  // The projection is the device's, and it stays quiet until it has earned one.
+  $('#batSrc').textContent=fmt(s.bv,2)+' V pack · '+fmt(s.bpin,3)+' V at the pin';
   if(charging)$('#batLeft').textContent='Charging';
   else if(s.bl>0)$('#batLeft').textContent=fmtLeft(s.bl)+' left';
   else $('#batLeft').textContent='\u2014';
   $('#batSub').textContent=s.bl>0?('to '+Math.round(cfg.bat.floor*100)+'% reserve · '+cfg.bat.mAh+' mAh pack')
     :(charging?'pack is gaining charge':'learning the discharge rate\u2026');
   $('#batRate').textContent=s.ba>0?(fmt(s.ba*1000,0)+' mA average draw'):'';
-  const warn=$('#batWarn');
   const low=cfg.bat.warnOn&&!charging&&s.bl>0&&s.bl<cfg.bat.warnMin*60;
-  warn.classList.toggle('hide',!low);
-  if(low)warn.innerHTML='<b>About '+fmtLeft(s.bl)+' of charge left.</b> A treatment longer than that will not finish on this pack.';
-  // history: charge over the last hour, with the projection continued as a dashed line
+  bad.classList.toggle('hide',!low);
+  if(low)bad.innerHTML='<b>About '+fmtLeft(s.bl)+' of charge left.</b> A treatment longer than that will not finish on this pack.';
   if(BATH.length>2){
     const n=BATH.length,ys=BATH.map(p=>p.soc*100);
     const spanMin=(BATH[n-1].at-BATH[0].at)/60000;
-    // minutes only once there are minutes to show, otherwise the axis reads "-0.15m"
     const inSec=spanMin<2;
     const span=inSec?spanMin*60:spanMin;
     const xu=inSec?'s':'m';
     const series=[{ys,color:cssVar('--acc'),width:2,fill:true}];
-    if(s.bl>0){                      // where the measured slope is heading, drawn forward
+    if(s.bl>0){
       const proj=new Array(n).fill(NaN);
       proj[n-1]=ys[n-1];
-      const blSpan=inSec?s.bl:s.bl/60;             // the projection in whatever unit the axis uses
-      const ahead=Math.min(blSpan,span);           // never project further than we have history
+      const blSpan=inSec?s.bl:s.bl/60;
+      const ahead=Math.min(blSpan,span);
       const k=(ys[n-1]-cfg.bat.floor*100)/blSpan;
       for(let i=n-1;i>=0;i--){
         const back=(BATH[n-1].at-BATH[i].at)/(inSec?1000:60000);
-        if(back<=ahead)proj[i]=ys[n-1]+k*back;     // the same slope, mirrored back for context
+        if(back<=ahead)proj[i]=ys[n-1]+k*back;
       }
       series.push({ys:proj,color:cssVar('--mut'),dash:[4,4],width:1.2});
     }
-    drawChart($('#chBat'),{n,series,x0:-span,x1:0,xu,
-      hlines:[{v:cfg.bat.floor*100,color:cssVar('--bad')}]});
+    drawChart($('#chBat'),{n,series,x0:-span,x1:0,xu,hlines:[{v:cfg.bat.floor*100,color:cssVar('--bad')}]});
     $('#batCap').textContent='charge %, last '+fmt(span,span<2?1:0)+(inSec?' s':' min')+' · reserve dashed';
   }
 }
 
-/* The Treat tab's Live tiles. This board measures nothing itself any more, so they show what the
-   probe reports - and say so plainly when there is no probe, rather than showing zeros. */
+/* The Treat tab's Live tiles. This board measures nothing itself, so they show what the probe
+   reports - and say so plainly when there is no probe, rather than showing zeros. */
 function renderLiveTiles(){
   const s=ST,host=$('#liveTiles');
   if(!host)return;
@@ -2331,8 +2341,7 @@ function fillLed(){
   $('#l_col').value=cfg.led.col;
   $('#l_src').value=String(cfg.led.dataSrc);
   $('#l_min').value=cfg.led.dataMin;$('#l_max').value=cfg.led.dataMax;
-  $('#l_master').value=cfg.led.master;$('#l_coil').value=cfg.led.coilBright;
-  $('#ledLegend').innerHTML=
+  $('#l_master').value=cfg.led.master;  $('#ledLegend').innerHTML=
     'amber breathe - joining Wi-Fi / update steps (1-3 blinks)<br>'+
     'cyan breathe - firmware update busy<br>'+
     'red→yellow→green - online update download, 1 Hz heartbeat<br>'+
@@ -2349,7 +2358,6 @@ $('#l_src').addEventListener('change',e=>{cfg.led.dataSrc=Number(e.target.value)
 $('#l_min').addEventListener('change',e=>{cfg.led.dataMin=Number(e.target.value)||0;touch();});
 $('#l_max').addEventListener('change',e=>{cfg.led.dataMax=Number(e.target.value)||100;touch();});
 $('#l_master').addEventListener('change',e=>{cfg.led.master=Number(e.target.value);touch();});
-$('#l_coil').addEventListener('change',e=>{cfg.led.coilBright=Number(e.target.value);touch();});
 
 /* ================= settings: probe ================= */
 function fillLink(){
@@ -2389,7 +2397,7 @@ $('#b_warnOn').addEventListener('change',e=>{cfg.bat.warnOn=e.target.checked;tou
    it simply has not got one. Only the coil drive and the three RGB legs are compulsory. */
 const PIN_DEFS=[['drive','Coil drive',false,false],
   ['r','RGB red',false,false],['g','RGB green',false,false],['b','RGB blue',false,false],
-  ['com','RGB common',false,true],['coil','Coil LED',false,true],['bat','Battery divider',true,true]];
+  ['com','RGB common',false,true],['bat','Battery divider',true,true]];
 const PIN_ALL=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21],PIN_ADC=[1,2,3,4,5,6,7,8,9,10];
 /* Seeed XIAO ESP32S3 silkscreen -> GPIO, from the arduino-esp32 XIAO_ESP32S3 variant. The board
    prints D numbers, the firmware speaks GPIO, and the two do not line up - so both are shown.
@@ -2416,7 +2424,6 @@ function fillPins(){
       pinCheck();touch();});
   }
   for(const d of PIN_DEFS)host.querySelector('[data-pin='+d[0]+']').value=String(cfg.pins[d[0]]);
-  $('#p_coilLow').checked=cfg.pins.coilLow;
   $('#p_anode').checked=cfg.pins.anode;
   pinCheck();
 }
@@ -2426,7 +2433,6 @@ function pinCheck(){
   const adcBad=cfg.pins.bat>=0&&!PIN_ADC.includes(cfg.pins.bat);
   $('#pinWarn').classList.toggle('show',dup||adcBad);
 }
-$('#p_coilLow').addEventListener('change',e=>{cfg.pins.coilLow=e.target.checked;touch();});
 $('#p_anode').addEventListener('change',e=>{cfg.pins.anode=e.target.checked;touch();});
 
 /* ================= settings: connection ================= */

@@ -26,10 +26,10 @@ here and in Settings › Pins; the D column is the Seeed XIAO ESP32S3 silkscreen
 | Status RGB green | D3 | 4 | |
 | Status RGB blue | D2 | 3 | Also an ESP32-S3 strapping pin |
 | RGB common anode | D4 | 5 | Comes up de-energised and is ramped high (~200 ms) once boot finishes, so three legs' worth of inrush never lands in early boot. Set it to *not fitted* if the common is wired to 3V3 instead |
-| Battery divider | D0 | 1 | ADC1. 100k/100k 1% from pack + to ground, midpoint here. Fit **100 nF midpoint to ground**: a 50 kΩ source reads several percent low on this ADC otherwise |
+| Battery divider | D0 | 1 | ADC1. 100k/100k 1% from pack + to ground, midpoint here. Fit **100 nF midpoint to ground**: a 50 kΩ source reads several percent low on this ADC otherwise. The page reports the raw pin voltage, so a wiring mistake says so instead of reading as a flat pack |
 
-Everything else is optional and defaults to *not fitted*: the two 49E hall sensors, the two 10k
-NTC thermistors and the coil-rim LED. Sensing has moved to the measurement probe, which reports
+The RGB common may be set to *not fitted* when it is tied to a rail in hardware, and the battery
+divider when there is none. Sensing has moved to the measurement probe, which reports
 over ESP-NOW; see **The measurement probe** below for what that means for thermal safety.
 
 That is the XIAO ESP32S3's whole usable header. D6 and D7 (GPIO 43/44) are the USB-serial pair and

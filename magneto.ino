@@ -113,7 +113,7 @@ static float drvHz = 0, drvPw = 0;
 // pack has actually been losing, not from the nameplate capacity, so it reflects the duty really
 // being run. Capacity only turns that slope into an amp figure to show. Updated on the 250 ms tick.
 static mg::BattTrend batTrend;
-static float batPackV = NAN, batSoc = NAN, batAmps = 0.f, batSecs = -1.f;
+static float batPackV = NAN, batSoc = NAN, batAmps = 0.f, batSecs = -1.f, batPinV = NAN;
 static bool batOk = false;
 static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any projection is offered
 
@@ -241,7 +241,7 @@ static int stateJson(char* buf, size_t cap) {
     "{\"app\":\"magneto\",\"ver\":\"%s\",\"s\":\"%s\",\"t\":%.2f,\"total\":%.1f,\"stage\":%d,\"nwin\":%d,"
     "\"hz\":%.1f,\"pw\":%.0f,\"duty\":%.5f,\"trip\":%d,\"rev\":%lu,\"ota\":%d,\"up\":%lu,\"net\":\"%s\",\"fail\":%d,"
     "\"rst\":\"%s\",\"bo\":%lu,\"heap\":%lu,\"rssi\":%d,"
-    "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,"
+    "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,\"bpin\":%.3f,\"bgpio\":%d,"
     "\"lk\":%d,\"lkp\":%d,\"lkage\":%lu,\"lkch\":%d,\"lklost\":%lu,\"lkflg\":%u,"
     "\"lkt\":%.1f,\"lkf\":%.1f,\"lkb\":%.2f,\"lkba\":%.2f,\"lkdb\":%.2f,\"lkhz\":%.2f,"
     "\"pwmax\":%.0f,\"hwpw\":%lu,\"hwper\":%lu}",
@@ -251,6 +251,7 @@ static int stateJson(char* buf, size_t cap) {
     rstName, (unsigned long)boCount, (unsigned long)ESP.getFreeHeap(), radioSta ? (int)WiFi.RSSI() : 0,
     (cfg.bat.on && batOk) ? 1 : 0, isnan(batPackV) ? 0.0 : batPackV,
     isnan(batSoc) ? 0.0 : batSoc, batAmps, batSecs,
+    isnan(batPinV) ? 0.0 : batPinV, (int)cfg.pins.bat,
     (cfg.link.on && linkWatch().up) ? 1 : 0, linkPaired() ? 1 : 0,
     (unsigned long)(linkWatch().ever ? linkWatch().ageMs(millis()) : 0), linkChannel(),
     (unsigned long)linkWatch().lost, (unsigned)(rxHave ? rxTelem.flags : 0),
@@ -890,7 +891,8 @@ static void startAp() {
 // ---- safety: runs every loop pass -----------------------------------------------------------------------------------
 static void batUpdate(uint32_t ms) {
   const float pinV = cfg.bat.on ? batReadV() : NAN;
-  batOk = !isnan(pinV);
+  batPinV = pinV;
+  batOk = !isnan(pinV) && batPlausible(pinV);
   if (!batOk) {
     batPackV = NAN; batSoc = NAN; batAmps = 0.f; batSecs = -1.f;
     batTrend.reset();
@@ -925,6 +927,11 @@ static void batBegin(int gpio) {
   adc1_config_width(ADC_WIDTH_BIT_12);
   adc1_config_channel_atten((adc1_channel_t)batChan, ADC_ATTEN_DB_11);
 }
+
+// A divider that is not there reads as a few millivolts, and presenting that as "0% charge" is a
+// lie that looks exactly like a flat pack. Anything at the rails is reported as no reading instead,
+// and the raw pin voltage goes out with the state so the page can say which pin to look at.
+static bool batPlausible(float pinV) { return pinV > 0.15f && pinV < 3.15f; }
 
 static float batReadV() {
   if (batChan < 0 || !batCalOk) return NAN;

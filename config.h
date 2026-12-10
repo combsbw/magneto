@@ -19,10 +19,8 @@ struct Pins {
   int8_t drive;         // TC4420 input -> MOSFET gate. HIGH = coil on.
   int8_t r, g, b;       // status RGB legs (common anode: LOW = lit)
   int8_t com;           // RGB common, held at the anode rail; -1 when it is hardwired to a rail
-  int8_t coil;          // coil-rim LED; -1 when the board has none
   int8_t bat;           // battery divider midpoint (ADC1); -1 when there is no battery sense
   bool anode;           // status RGB is common-anode (inverted PWM)
-  bool coilLow;         // coil LED is active low
 };
 
 
@@ -56,7 +54,6 @@ struct LedCfg {
   uint8_t master;    // 0..100 overall brightness
   uint8_t dataSrc;   // 0 battery charge, 1 probe coil temp, 2 probe |B|
   float dataMin, dataMax;   // feedback range mapped blue -> green -> amber -> red
-  uint8_t coilBright;       // coil LED brightness 0..100
 };
 
 struct Config {
@@ -68,17 +65,17 @@ struct Config {
   LedCfg led;
 
   void setDefaults() {
-    // drive, r, g, b, com, coil, bat   (-1 = not fitted)
+    // drive, r, g, b, com, bat   (-1 = not fitted)
     // XIAO silkscreen: drive D8, RGB R=D5 G=D3 B=D2 with the common anode held high on D4,
     // battery divider on D0.
-    pins = Pins{7, 6, 4, 3, 5, -1, 1, true, false};
+    pins = Pins{7, 6, 4, 3, 5, 1, true};
     bat = BattCfg{true, 100.f, 100.f, 1100.f, 0.15f, 0.f, 0.f, 0.03f, true, 10.f};
     link = LinkCfg{true, false, 3.f};
     plan.reset();
     plan.n = 1;
     plan.st[0] = Stage{true, 10.f, 100.f, 1200.f, Rgb{80.f, 200.f, 255.f}};
     maxHz = 0; maxPw = 0;
-    led = LedCfg{0, Rgb{80.f, 200.f, 255.f}, 80, 0, 0.f, 100.f, 100};
+    led = LedCfg{0, Rgb{80.f, 200.f, 255.f}, 80, 0, 0.f, 100.f};
   }
 };
 
@@ -123,10 +120,8 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "g")) c.pins.g = (int8_t)i;
     else if (!strcmp(k, "b")) c.pins.b = (int8_t)i;
     else if (!strcmp(k, "com")) { c.pins.com = (int8_t)i; x->sawCom = true; }
-    else if (!strcmp(k, "coil")) c.pins.coil = (int8_t)i;
     else if (!strcmp(k, "bat")) { c.pins.bat = (int8_t)i; x->sawBat = true; }
     else if (!strcmp(k, "anode")) c.pins.anode = num != 0;
-    else if (!strcmp(k, "coilLow")) c.pins.coilLow = num != 0;
     return;
   }
   if (strncmp(path, "link.", 5) == 0) {
@@ -180,7 +175,6 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "dataSrc")) c.led.dataSrc = (uint8_t)(i < 0 ? 0 : (i > 2 ? 2 : i));
     else if (!strcmp(k, "dataMin")) c.led.dataMin = f;
     else if (!strcmp(k, "dataMax")) c.led.dataMax = f;
-    else if (!strcmp(k, "coilBright")) c.led.coilBright = (uint8_t)clampf(f, 0.f, 100.f);
     return;
   }
 }
@@ -188,18 +182,18 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
 // Every assigned pin, in a fixed order, for the duplicate check.
 inline int cfgPinList(const Pins& p, int8_t* out) {
   out[0] = p.drive; out[1] = p.r; out[2] = p.g; out[3] = p.b;
-  out[4] = p.com; out[5] = p.coil; out[6] = p.bat;
-  return 7;
+  out[4] = p.com; out[5] = p.bat;
+  return 6;
 }
 
-// -1 means "this board has not got one". The coil LED, the battery divider and the RGB common
-// (hardwired to a rail on some boards) are optional; the coil drive and the three RGB legs are
-// not. An unfitted pin claims no GPIO, so it cannot collide with anything.
+// -1 means "this board has not got one". The battery divider and the RGB common (hardwired to a
+// rail on some boards) are optional; the coil drive and the three RGB legs are not. An unfitted
+// pin claims no GPIO, so it cannot collide with anything.
 inline bool pinFitted(int p) { return p >= 0; }
 
 inline bool pinsValid(const Pins& p) {
   if (!pinAllowed(p.drive) || !pinAllowed(p.r) || !pinAllowed(p.g) || !pinAllowed(p.b)) return false;
-  int8_t v[7];
+  int8_t v[6];
   int n = cfgPinList(p, v);
   for (int i = 0; i < n; i++) {
     if (!pinFitted(v[i])) continue;
@@ -257,10 +251,9 @@ inline bool cfgFromJson(const char* s, size_t n, Config& out, bool* pinsOk) {
   if (!ok) {
     Config d;
     d.setDefaults();
-    bool anode = out.pins.anode, coilLow = out.pins.coilLow;
+    const bool anode = out.pins.anode;
     out.pins = d.pins;
     out.pins.anode = anode;
-    out.pins.coilLow = coilLow;
   }
   if (pinsOk) *pinsOk = ok;
   return true;
