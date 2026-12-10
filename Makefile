@@ -36,6 +36,10 @@ BIN        := $(BUILD)/$(SKETCH).ino.bin
 # identifiable board name, and Bluetooth serial ports must never be picked up.
 # If nothing shows up at all, hold BOOT while plugging the board in, then run make ports again.
 PORT       ?= $(shell $(CLI) board list 2>/dev/null | awk 'tolower($$0) ~ /esp32s3|esp32-s3|s3 dev/ {found=1; print $$1; exit} $$1 ~ /usbmodem|ttyACM|ttyUSB/ {if (!usb) usb=$$1} END {if (!found && usb) print usb}')
+# Evaluated once. As a recursive variable this re-ran board list on every reference, which breaks
+# apart if the device re-enumerates between two lines of the same recipe - the port is found for
+# the check and empty for the upload, and arduino-cli then mis-parses its own arguments.
+PORT := $(PORT)
 
 # Wi-Fi update: the soft AP is 192.168.4.1. On home Wi-Fi, pass the device address (OTA_HOST=magneto.local).
 # ArduinoOTA listens on 3232 (no password).
@@ -47,8 +51,8 @@ ESPTOOL_BIN ?= $(firstword $(wildcard $(ARDUINO15)/packages/esp32/tools/esptool_
 ESPOTA     ?= $(firstword $(wildcard $(ARDUINO15)/packages/esp32/hardware/esp32/$(CORE_VER)/tools/espota.py))
 
 .DEFAULT_GOAL := help
-.PHONY: help ports deps ui icons build flash flash-slow erase ota ota-http monitor test clean \
-        probe-ui probe-build probe-flash probe-flash-slow probe-monitor shared-check
+.PHONY: help ports deps ui icons build flash flash-slow erase port-check ota ota-http monitor \
+        test clean probe-ui probe-build probe-flash probe-flash-slow probe-monitor shared-check
 
 help:
 	@echo "make ports   list serial ports"
@@ -61,6 +65,7 @@ help:
 	@echo "if a flash dies part way through:"
 	@echo "make flash-slow   same upload at 115200 (noise, a hub, or a weak cable)"
 	@echo "make erase        full chip erase, then flash again"
+	@echo "make port-check   say what already has the serial port open"
 	@echo ""
 	@echo "the measurement probe (a second ESP32-S3):"
 	@echo "make probe-build / probe-flash / probe-monitor"
@@ -92,7 +97,24 @@ icons:
 build: webui.h
 	$(CLI) compile --fqbn $(FQBN) --output-dir $(BUILD) .
 
-flash: build
+# Anything already holding the port will race esptool for the same bytes, and the errors that comes
+# out as - "invalid head of packet", "serial data stream stopped", a MAC that reads differently each
+# time - all look like a hardware or cable fault. They are not. The usual culprit is a serial
+# monitor, an IDE, or a desktop tool that auto-connects to any Espressif device it sees.
+port-check:
+	@test -n "$(PORT)" || exit 0
+	@if command -v lsof >/dev/null && lsof "$(PORT)" >/dev/null 2>&1; then \
+	  echo ""; \
+	  echo "  $(PORT) is already open by:"; \
+	  lsof -F cn "$(PORT)" 2>/dev/null | awk '/^p/{p=substr($$0,2)} /^c/{c=substr($$0,2)} /^n/{printf "    pid %s  %s\n", p, c}' | sort -u; \
+	  echo ""; \
+	  echo "  Close it first - two readers on one serial port corrupt the upload and the"; \
+	  echo "  failure looks like noise, a bad cable or a dead board."; \
+	  echo ""; \
+	  exit 1; \
+	fi
+
+flash: port-check build
 	@test -n "$(PORT)" || { echo "No ESP32-S3 port found. Plug the board in (hold BOOT while plugging if needed), run 'make ports', then 'make flash PORT=<port>'."; exit 1; }
 	$(CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir $(BUILD) .
 
@@ -103,7 +125,7 @@ flash-slow:
 
 # A full chip erase, at a baud rate that survives a marginal link. Worth doing when a half-written
 # flash leaves a bootloader that starts the application mid-upload, which then talks over esptool.
-erase:
+erase: port-check
 	@test -n "$(PORT)" || { echo "No port found. Run 'make ports'."; exit 1; }
 	@test -n "$(ESPTOOL_BIN)" || { echo "esptool not found under $(ARDUINO15). Run 'make deps' first."; exit 1; }
 	$(ESPTOOL_BIN) --chip esp32s3 --port $(PORT) --baud 115200 erase_flash
@@ -150,7 +172,7 @@ probe-build: shared-check probe/probeui.h
 probe-flash-slow:
 	$(MAKE) probe-flash UPLOAD_SPEED=115200
 
-probe-flash: probe-build
+probe-flash: port-check probe-build
 	@test -n "$(PORT)" || { echo "No ESP32-S3 port found. Run 'make ports', then 'make probe-flash PORT=<port>'."; exit 1; }
 	$(CLI) upload --fqbn $(FQBN) --port $(PORT) --input-dir probe/build probe
 

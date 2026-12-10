@@ -174,21 +174,28 @@ timer, the duty ceiling and the stuck-pin watchdog. The page says so.
 
 ## When a flash dies part way through
 
+**First, check nothing else has the port open:** `make port-check`. A serial monitor, an IDE, or a
+desktop tool that auto-connects to any Espressif device it sees will race esptool for the same
+bytes, and every symptom below is what that looks like - including a MAC address that reads
+differently on each attempt. `make flash` now refuses to start in that case rather than letting it
+look like a hardware fault.
+
 `Invalid head of packet (0x0A)` and `Serial data stream stopped` both mean esptool stopped seeing
 protocol and started seeing something else. **0x0A is a newline** - that is almost always the
 application's own serial output, which means the board reset out of download mode mid-upload and
 started running. Things that cause it, roughly in order of likelihood:
 
-1. **The link is too fast for the cable or bridge.** `make flash-slow` repeats the upload at
+1. **Something else is on the port.** See above - this is the common one.
+2. **The link is too fast for the cable or bridge.** `make flash-slow` repeats the upload at
    115200. A charge-grade cable, a hub, or an external CH340/CP210x bridge will all do this at
    921600 while being perfectly fine at 115200.
-2. **The auto-reset is marginal, so the board leaves download mode.** Hold **BOOT down for the
+3. **The auto-reset is marginal, so the board leaves download mode.** Hold **BOOT down for the
    whole upload**, not just while plugging in - the application then cannot start no matter how
    many times the board resets.
-3. **A half-written flash.** If the first attempt died after writing the bootloader, the board may
+4. **A half-written flash.** If the first attempt died after writing the bootloader, the board may
    now boot into something broken that talks over esptool. `make erase` wipes it at 115200, then
    flash again.
-4. **Power.** Plug into the machine directly rather than a hub. The RGB common rail is the
+5. **Power.** Plug into the machine directly rather than a hub. The RGB common rail is the
    board's own biggest step load; since it now comes up ramped and only after boot finishes, a
    board that still browns out at startup is telling you something about the supply or the LED
    series resistors.
