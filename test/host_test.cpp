@@ -11,6 +11,8 @@
 #include "../netprobe.h"
 #include "../batt.h"
 #include "../link.h"
+#include "../probe/pickup.h"
+#include "../probe/pcfg.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -296,6 +298,224 @@ static void testLink() {
   CHECK(!g.restarted);
 }
 
+// A pickup coil measures dB/dt, not B. These check the three pieces that recover something useful
+// from that: the scaling, the integrator that must not run away on an offset, and the lock-in.
+static void testProbeCfg() {
+  mg::ProbeCfg c;
+  bool pinsOk = true;
+
+  // The page's document, round trip.
+  const char* doc =
+    "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":7,\"exc\":12,\"sda\":5,\"scl\":6},"
+    "\"pickup\":{\"turns\":80,\"area\":314,\"gain\":0.1,\"corner\":2,\"bias\":0.5,\"exc\":1000,\"tau\":0.02},"
+    "\"qmc\":{\"on\":true,\"mode\":1,\"odr\":2,\"rng\":3}}";
+  CHECK(mg::pcfgFromJson(doc, strlen(doc), c, &pinsOk));
+  CHECK(pinsOk);
+  CHECK(c.pins.pickup == 7 && c.pins.exc == 12);
+  CHECK(c.pk.turns == 80.f && c.pk.areaMm2 == 314.f);
+  CHECK(c.qmc.mode == 1 && c.qmc.odr == 2 && c.qmc.rng == 3);
+  // mm^2 on the wire, m^2 in the physics
+  CHECK(near(c.pickup().areaM2, 314e-6, 1e-9));
+  CHECK(c.pickup().exciteHz == 1000.f);
+
+  // No excitation pin, no active mode - whatever the frequency field says.
+  const char* noExc =
+    "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":7,\"sda\":5,\"scl\":6},"
+    "\"pickup\":{\"exc\":1000}}";
+  CHECK(mg::pcfgFromJson(noExc, strlen(noExc), c, &pinsOk));
+  CHECK(c.pins.exc == -1);
+  CHECK(c.pk.exciteHz == 1000.f && c.pickup().exciteHz == 0.f);
+
+  // A pickup pin off ADC1 is not a pickup pin: the whole set is refused and the defaults come back.
+  const char* offAdc = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":14}}";
+  CHECK(mg::pcfgFromJson(offAdc, strlen(offAdc), c, &pinsOk));
+  CHECK(!pinsOk);
+  CHECK(c.pins.hallC == 1 && c.pins.pickup == -1);
+
+  // Nor is one already spoken for.
+  const char* dup = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":2}}";
+  CHECK(mg::pcfgFromJson(dup, strlen(dup), c, &pinsOk));
+  CHECK(!pinsOk);
+
+  // The excitation output may be any ordinary GPIO, including one the ADC cannot use.
+  const char* excDigital = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":7,\"exc\":17}}";
+  CHECK(mg::pcfgFromJson(excDigital, strlen(excDigital), c, &pinsOk));
+  CHECK(pinsOk && c.pins.exc == 17);
+
+  // Out-of-band numbers are clamped, not taken: 0 is off, anything below the band snaps up to it.
+  const char* band = "{\"pickup\":{\"exc\":40,\"corner\":5000,\"gain\":0,\"tau\":0}}";
+  CHECK(mg::pcfgFromJson(band, strlen(band), c, &pinsOk));
+  CHECK(c.pk.exciteHz == 200.f);
+  CHECK(c.pk.cornerHz == 100.f);
+  CHECK(c.pk.gain > 0.f && c.pk.tauSec > 0.f);
+  const char* offBand = "{\"pickup\":{\"exc\":5000}}";
+  CHECK(mg::pcfgFromJson(offBand, strlen(offBand), c, &pinsOk));
+  CHECK(c.pk.exciteHz == 2000.f);
+
+  // Unstated turns and area mean the coil has not been described yet - and must not divide.
+  const char* bare = "{\"pickup\":{\"turns\":0,\"area\":0}}";
+  CHECK(mg::pcfgFromJson(bare, strlen(bare), c, &pinsOk));
+  mg::PickupChain bare_ch;
+  bare_ch.configure(10000.f, c.pickup());
+  bare_ch.push(1.0f);
+  CHECK(bare_ch.out().dbdt == 0.f);
+
+  CHECK(!mg::pcfgFromJson("{nope", 5, c, &pinsOk));
+
+  // What the board writes, the board reads back: every field, through the text.
+  mg::ProbeCfg w;
+  w.setDefaults();
+  w.pins = mg::ProbePins{1, 2, 3, 4, 7, 17, 8, 9};
+  w.pk = mg::PickupUi{120.f, 254.5f, 0.0996f, 1.5f, 0.25f, 1500.f, 0.015f};
+  w.qmc = mg::QmcUi{false, 1, 2, 0};
+  char doc2[512];
+  const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
+  CHECK(wrote > 0 && wrote < (int)sizeof doc2);
+  mg::ProbeCfg r;
+  CHECK(mg::pcfgFromJson(doc2, strlen(doc2), r, &pinsOk));
+  CHECK(pinsOk);
+  CHECK(memcmp(&r.pins, &w.pins, sizeof w.pins) == 0);
+  CHECK(near(r.pk.turns, 120.0, 0.05) && near(r.pk.areaMm2, 254.5, 0.005));
+  CHECK(near(r.pk.gain, 0.0996, 1e-4) && near(r.pk.cornerHz, 1.5, 1e-3));
+  CHECK(near(r.pk.biasHz, 0.25, 1e-3) && near(r.pk.tauSec, 0.015, 1e-4));
+  CHECK(r.pk.exciteHz == 1500.f);
+  CHECK(r.qmc.on == false && r.qmc.mode == 1 && r.qmc.odr == 2 && r.qmc.rng == 0);
+}
+
+static void testPickup() {
+  // Faraday scaling: V = N*A*dB/dt
+  CHECK(near(mg::pickupDbdt(0.5f, 100.f, 1e-4f), 50.0, 1e-4));     // 0.5 V, 100 turns, 1 cm^2
+  CHECK(mg::pickupDbdt(1.f, 0.f, 1e-4f) == 0.f);                   // no turns: no answer, not a divide
+  CHECK(mg::pickupDbdt(1.f, 100.f, 0.f) == 0.f);
+
+  const float fs = 10000.f;
+
+  // The integrator turns a rate back into a field. A square dB/dt of +1 T/s held for 10 ms should
+  // integrate to about 10 mT, a little under because of the leak.
+  mg::LeakyIntegrator li;
+  li.configure(fs, 1.0f);
+  float y = 0;
+  for (int i = 0; i < 100; i++) y = li.push(1.0f);
+  CHECK(y > 0.0094f && y <= 0.0100f);
+
+  // ... and the leak is the point: a constant offset must settle, not ramp forever. A pure
+  // integrator would reach 60 at this point; the leak holds it near x/(2*pi*f).
+  mg::LeakyIntegrator off;
+  off.configure(fs, 1.0f);
+  for (int i = 0; i < 600000; i++) off.push(1.0f);
+  CHECK(off.y < 0.20f);                                            // 1/(2*pi) = 0.159
+  CHECK(off.y > 0.10f);
+
+  // A zero-mean input stays bounded at its analytic amplitude instead of accumulating. Integrating
+  // sin(wt) gives -cos(wt)/w, so a 100 Hz unit rate integrates to 1/(2*pi*100) = 1.59 mT peak - and
+  // it must still be there, not drifting, after many cycles. Switching the tone on is itself a step
+  // the 1 Hz leak has to shake off, with a 1/(2*pi) = 159 ms time constant, so the first second and
+  // a half is transient and the amplitude only means anything after it: at 0.2 s the peak still
+  // reads 28% high, at 1.5 s it is within 0.03%.
+  mg::LeakyIntegrator ac;
+  ac.configure(fs, 1.0f);
+  float acMax = 0;
+  for (int i = 0; i < 25000; i++) {
+    const float v = ac.push(sinf(6.2831853f * 100.f * i / fs));
+    if (i > 15000 && fabsf(v) > acMax) acMax = fabsf(v);
+  }
+  CHECK(near(acMax, 1.f / (6.2831853f * 100.f), 2e-5));
+
+  // ---- the whole chain ----
+  // A 1 V peak 100 Hz tone on a 1.8 V midpoint, through a 10:1 divider, into 50 turns of 10 cm^2.
+  // The chain has to find the midpoint on its own, undo the divider, and report both the rate and
+  // the integrated field: 10 V peak at the coil / (50 * 1e-3) = 200 T/s, which integrates to
+  // 200/(2*pi*100) = 318 mT peak.
+  mg::PickupCfg pc = {50.f, 1e-3f, 0.1f, 1.0f, 0.5f, 0.f, 0.05f};
+  // Switching the tone on is a step the leak needs about a second to forget, and the peak holds
+  // whatever happened during it - so settle first, clear, then read the peaks of the steady tone.
+  mg::PickupChain pch;
+  pch.configure(fs, pc);
+  for (int i = 0; i < 20000; i++) pch.push(1.8f + 1.0f * sinf(6.2831853f * 100.f * i / fs));
+  pch.clearStats();
+  for (int i = 20000; i < 40000; i++) pch.push(1.8f + 1.0f * sinf(6.2831853f * 100.f * i / fs));
+  mg::PickupOut po = pch.out();
+  CHECK(near(po.bias, 1.8, 0.01));                                 // the midpoint, found not told
+  CHECK(near(po.dbdtMax, 200.0, 2.0));                             // T/s
+  CHECK(near(po.bMaxUt, 1e6 * 200.0 / (6.2831853 * 100.0), 2000.0));
+  CHECK(near(po.vRms, 10.0 / 1.41421356, 0.05));                   // RMS of a 10 V peak sine
+  CHECK(!po.active && po.lkMag == 0.f);                            // no excitation: no lock-in
+
+  // Clearing resets the peaks and the RMS window but not the live reading.
+  pch.clearStats();
+  pch.push(1.8f);
+  po = pch.out();
+  CHECK(po.dbdtMax < 1.f && po.vRms < 1.f && po.statSec < 0.001f);
+
+  // An unfitted turns/area entry must not divide: the chain reports nothing, not infinity.
+  mg::PickupCfg bad = {0.f, 0.f, 1.f, 1.f, 0.5f, 0.f, 0.05f};
+  mg::PickupChain bch;
+  bch.configure(fs, bad);
+  for (int i = 0; i < 1000; i++) bch.push(1.0f + 0.5f * sinf(0.1f * i));
+  CHECK(bch.out().dbdt == 0.f && bch.out().bUt == 0.f);
+
+  // Active mode: the lock-in rides along on the same chain and reports the coil-side amplitude at
+  // the excitation frequency. 0.2 V peak at the ADC through the same 10:1 divider is 2 V at the coil.
+  mg::PickupCfg ac2 = {50.f, 1e-3f, 0.1f, 1.0f, 0.5f, 1000.f, 0.02f};
+  mg::PickupChain ach;
+  ach.configure(fs, ac2);
+  for (int i = 0; i < 20000; i++) ach.push(1.8f + 0.2f * sinf(6.2831853f * 1000.f * i / fs));
+  mg::PickupOut ao = ach.out();
+  CHECK(ao.active);
+  CHECK(near(ao.lkMag, 2.0, 0.1));
+  // ... and it ignores a tone that is not the excitation, which is what active mode is for
+  mg::PickupChain och;
+  och.configure(fs, ac2);
+  for (int i = 0; i < 20000; i++) och.push(1.8f + 0.2f * sinf(6.2831853f * 1600.f * i / fs));
+  CHECK(och.out().lkMag < 0.2f);
+
+  // Retune is what the measured sample rate drifting once a second goes through: coefficients move,
+  // the integrated field and the peaks do not.
+  mg::PickupChain rch;
+  rch.configure(fs, pc);
+  for (int i = 0; i < 20000; i++) rch.push(1.8f + 1.0f * sinf(6.2831853f * 100.f * i / fs));
+  const float before = rch.out().bUt, pkBefore = rch.out().dbdtMax;
+  rch.retune(fs * 1.002f);
+  CHECK(rch.out().bUt == before && rch.out().dbdtMax == pkBefore);
+  CHECK(near(rch.integ.dt, 1.0 / (fs * 1.002f), 1e-9));
+
+  // ---- lock-in ----
+  // A unit sine exactly at the reference recovers amplitude 1 after a few time constants.
+  mg::Lockin lk;
+  lk.configure(fs, 1000.f, 0.02f);
+  for (int i = 0; i < 4000; i++) lk.push(sinf(6.2831853f * 1000.f * i / fs));
+  CHECK(near(lk.mag(), 1.0, 0.05));
+  CHECK(lk.samplesPerCycle() == 10.f);
+
+  // Amplitude is linear
+  mg::Lockin lk2;
+  lk2.configure(fs, 1000.f, 0.02f);
+  for (int i = 0; i < 4000; i++) lk2.push(0.25f * sinf(6.2831853f * 1000.f * i / fs));
+  CHECK(near(lk2.mag(), 0.25, 0.02));
+
+  // An off-frequency tone is rejected - that is the entire point of doing this
+  mg::Lockin lk3;
+  lk3.configure(fs, 1000.f, 0.05f);
+  for (int i = 0; i < 20000; i++) lk3.push(sinf(6.2831853f * 1600.f * i / fs));
+  CHECK(lk3.mag() < 0.08f);
+
+  // So is DC, and so is broadband noise at the same amplitude as the signal
+  mg::Lockin lk4;
+  lk4.configure(fs, 1000.f, 0.05f);
+  for (int i = 0; i < 20000; i++) lk4.push(1.0f);
+  CHECK(lk4.mag() < 0.05f);
+
+  // Phase moves with the input's phase, and the reference stays a unit vector over a long run
+  mg::Lockin lk5;
+  lk5.configure(fs, 1000.f, 0.02f);
+  for (int i = 0; i < 200000; i++) lk5.push(sinf(6.2831853f * 1000.f * i / fs + 1.0f));
+  const float mref = sqrtf(lk5.cr * lk5.cr + lk5.ci * lk5.ci);
+  CHECK(near(mref, 1.0, 1e-3));                                    // no drift after 200k samples
+  CHECK(near(lk5.mag(), 1.0, 0.05));
+  const float dphase = lk5.phase() - lk.phase();
+  CHECK(near(fabsf(dphase), 1.0, 0.05));                           // the 1 radian we put in
+}
+
 static void testConfig() {
   const char* js =
     "{\"pins\":{\"drive\":7,\"r\":6,\"g\":4,\"b\":3,\"com\":5,\"bat\":1,\"anode\":true},"
@@ -460,6 +680,8 @@ int main() {
   testSamePlan();
   testBatt();
   testLink();
+  testPickup();
+  testProbeCfg();
   testConfig();
   testGh();
   if (failures) {

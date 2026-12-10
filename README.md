@@ -161,6 +161,46 @@ near 1500 Hz and ignores it - and the overflow flag latches whenever an axis lea
 which is why the range selector matters. Sensitivity follows the range exactly: 1000 / 2500 /
 3750 / 15000 LSB per gauss for ±30 / 12 / 8 / 2 G.
 
+### Pickup coil
+
+A pickup coil is the third field instrument and it measures something the other two do not. Faraday
+gives it the **rate**: V = -N*A*dB/dt. So the voltage straight off the coil is dB/dt scaled by turns
+times area, and the field itself only comes back by integrating - the exact opposite of a 49E, which
+reports B and has to be differentiated to get a rate. That makes a coil the better instrument for a
+fast edge and a useless one for a static field, and the page reports both numbers with that
+distinction kept visible: dB/dt measured, |B| integrated.
+
+Integration is the part that needs care. A pure integrator accumulates every offset error forever -
+a few microvolts of amplifier offset becomes an unbounded ramp in minutes - so the firmware uses a
+**leaky** integrator, an integrator above its corner and a high-pass below it. A DC offset settles
+to a constant instead of running away, at the price of not reporting a genuinely static field, which
+a coil could not see anyway. The corner is adjustable (0.5-2 Hz suits a PEMF pulse train).
+
+The midpoint the coil is biased around is **found, not entered**. A coil returned to a divider
+midpoint sits at whatever that divider actually makes, not at the 1.65 V it was drawn as, and
+feeding the difference to an integrator turns that error into a ramp. A slow one-pole average
+tracks it and the page shows what it found.
+
+**Active mode** drives an excitation coil with a square wave (200-2000 Hz, its own LEDC channel) and
+measures the response with a **lock-in**: multiply by a reference sine and cosine, low-pass both,
+and the surviving pair is the in-phase and quadrature response. Amplitude says how much got through;
+phase says what kind of material changed it, since conductive loss and permeability move it in
+opposite directions. Narrowband by construction, so a small disturbance comes out of a noisy trace -
+mains hum and the PEMF pulse itself are both rejected because neither is at the drive frequency.
+
+The pickup input and the excitation output are unassigned by default; set them in Settings › Wiring,
+along with turns, area (entered directly or from a diameter), the gain of whatever sits between the
+coil and the ADC, and the two corner frequencies. The page draws the front end it is describing.
+`probe/pickup.h` is pure C++ and `test/host_test.cpp` covers all of it against analytic answers.
+
+### Settings
+
+The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's
+text, so a POST from the Settings tab and a mode button on the Live tab produce the same saved
+state. A pin set the board cannot wire - two roles on one GPIO, or an analog role off ADC1 - is
+refused as a set and the reply says so; the rest of the push still lands, because refusing a whole
+document over one dropdown is exactly what made the controller unsettable.
+
 `link.h` and `json.h` exist as byte-identical copies in both sketches rather than as a library,
 because arduino-cli rewrites a sketch into its own build directory and relative includes do not
 survive that. `make shared-check` (which `make test` and CI both run) fails if they drift.

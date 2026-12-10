@@ -309,6 +309,17 @@ details.fold>div{padding-bottom:11px}
 .right{text-align:right}
 .center{text-align:center}
 .mt8{margin-top:8px}.mt12{margin-top:12px}.mb8{margin-bottom:8px}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.fields label{font-size:11.5px;color:var(--mut);display:block;margin-bottom:3px}
+.fields .num,.fields select.txt,.fields input.txt{width:100%}
+.fields .u{font-size:11px;color:var(--mut);margin-top:2px}
+.wire{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto}
+.wire svg{display:block;min-width:430px;width:100%;height:auto}
+.wire text{font:10px -apple-system,system-ui;fill:var(--mut)}
+.wire text.n{fill:var(--ink);font-weight:600}
+.wire .w{stroke:var(--ink);stroke-width:1.4;fill:none}
+.wire .p{stroke:var(--acc);stroke-width:1.4;fill:none}
+.wire .c{stroke:var(--line2);stroke-width:1.2;fill:none}
 </style>
 <div class="app">
 <div class="top">
@@ -374,6 +385,23 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="qmcNote"></div>
   </div>
 
+  <div class="card hide" id="pickCard">
+    <h2>Pickup coil <span class="sp"></span><span class="small mut mono" id="pickSrc"></span></h2>
+    <div class="tiles" id="pickTiles"></div>
+    <div class="chbar mt8">
+      <div class="seg" id="pickMode">
+        <button data-on="0" class="on">Passive</button>
+        <button data-on="1">Active</button>
+      </div>
+      <input class="num" id="pickExc" type="number" min="200" max="2000" step="10" value="1000">
+      <span class="small mut">Hz excitation</span>
+    </div>
+    <div class="chips mt8">
+      <button class="chip" id="pickClr">Clear peaks</button>
+    </div>
+    <div class="note small mt8" id="pickNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -417,6 +445,32 @@ details.fold>div{padding-bottom:11px}
 </div>
 
 <div class="tabpanel" id="tab-set">
+  <div class="card">
+    <h2>Wiring <span class="sp"></span><span class="small mut mono" id="cfgState"></span></h2>
+    <div class="note warn pinwarn" id="pinWarn">That pin set could not be wired - two roles on one
+      GPIO, or an analog role off ADC1 - so the board kept the pins it had.</div>
+    <div class="fields" id="pinFields"></div>
+    <div class="note small mt8">Anything analog has to sit on GPIO 1-10: ADC2 belongs to Wi-Fi, and a
+      continuous scan on it stops the moment the radio wants the converter. The excitation output and
+      I2C can take any ordinary GPIO. Leave a role unassigned and it claims no pin at all.</div>
+  </div>
+
+  <div class="card">
+    <h2>Pickup coil</h2>
+    <div class="fields" id="pickFields"></div>
+    <div class="note small mt8">A coil measures the <b>rate</b> of change, not the field:
+      V = &minus;N&middot;A&middot;dB/dt. Turns and the area of one turn convert volts to T/s, and the
+      field only comes back by integrating - so both are reported. The leak corner is where
+      integration stops and high-pass begins; it is what keeps an amplifier offset from becoming a
+      ramp, and it costs nothing real because a coil cannot see a static field anyway.</div>
+    <div class="wire" id="pickWire"></div>
+  </div>
+
+  <div class="card">
+    <h2>Magnetometer</h2>
+    <div class="fields" id="qmcFields"></div>
+  </div>
+
   <div class="card">
     <h2>Device</h2>
     <div id="devBody"></div>
@@ -536,6 +590,8 @@ const clamp=(v,a,b)=>v<a?a:(v>b?b:v);
 const fmt=(v,d)=>Number.isFinite(v)?v.toFixed(d===undefined?1:d):'—';
 function fmtUT(ut){const a=Math.abs(ut);if(a>=1e6)return[fmt(ut/1e6,2),'T'];if(a>=1000)return[fmt(ut/1000,a>=10000?1:2),'mT'];return[fmt(ut,a>=100?0:1),'µT'];}
 function fmtHzV(h){return h>=100?fmt(h,0):fmt(h,h>=10?1:2);}
+function fmtV(v){const a=Math.abs(v);if(a<1e-3)return fmt(v*1e6,0)+' µV';
+  if(a<1)return fmt(v*1000,a>=0.1?0:2)+' mV';return fmt(v,3)+' V';}
 function fmtUs(us){if(us>=1e6)return fmt(us/1e6,2)+' s';if(us>=1000)return fmt(us/1000,us>=10000?1:2)+' ms';return Math.round(us)+' µs';}
 const debounce=(fn,ms)=>{let t;const f=(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms);};f.cancel=()=>clearTimeout(t);return f;};
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
@@ -557,8 +613,15 @@ $('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b
 function api(path,opt){
   opt=Object.assign({},opt||{});
   const c=new AbortController(),t=setTimeout(()=>c.abort(),opt.timeout||4000);
-  return fetch(path,{method:opt.method||'GET',cache:'no-store',signal:c.signal})
-    .then(r=>{if(!r.ok)throw new Error('http '+r.status);return r.json();})
+  /* text/plain, deliberately: the board's WebServer only fills server.arg("plain") for a body it
+     does not try to parse as a form, and a POST whose body never arrives looks exactly like a
+     setting that "did not take". */
+  const o={method:opt.method||'GET',cache:'no-store',signal:c.signal};
+  if(opt.body!=null){o.body=opt.body;o.headers={'Content-Type':'text/plain'};}
+  return fetch(path,o)
+    .then(r=>r.text().then(tx=>{
+      if(!r.ok){let m='http '+r.status;try{m=JSON.parse(tx).err||m;}catch(e){}throw new Error(m);}
+      return tx?JSON.parse(tx):null;}))
     .finally(()=>clearTimeout(t));
 }
 const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
@@ -569,6 +632,191 @@ function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
   $('#connTxt').textContent=ST?('probe v'+ST.ver):'not connected';
+}
+
+/* ================= settings =================
+   The board serialises its own settings document, so the page's job is only to edit it and push it
+   back. Two rules, both learned the hard way on the controller: never let a reply that merely
+   DIFFERS count as "the board is newer" (a reply that crossed our own POST carries the rev from
+   before it), and never clear the dirty flag unless the config still matches what was actually
+   sent - otherwise an edit made mid-flight is marked clean without ever leaving the page. */
+let CFG=null,cfgRev=0,cfgPushing=0,cfgDirty=false,lastUp=null,cfgBuilt=false;
+
+const PIN_ADC=[1,2,3,4,5,6,7,8,9,10];
+const PIN_ANY=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21];
+function pinOpts(list,v){
+  return '<option value="-1"'+(v<0?' selected':'')+'>not fitted</option>'+
+    list.map(p=>'<option value="'+p+'"'+(p===v?' selected':'')+'>GPIO '+p+'</option>').join('');
+}
+const PIN_ROLES=[
+  ['hallC','49E centre',PIN_ADC],['hallP','49E perimeter',PIN_ADC],
+  ['thC','NTC coil',PIN_ADC],['thF','NTC MOSFET',PIN_ADC],
+  ['pickup','Pickup coil in',PIN_ADC],['exc','Excitation out',PIN_ANY],
+  ['sda','I2C SDA',PIN_ANY],['scl','I2C SCL',PIN_ANY]];
+/* Field list: key in the document, label, unit note, and the step the input uses. Area is in mm^2
+   because that is the number a person measures; the firmware converts to m^2. */
+const PICK_FIELDS=[
+  ['turns','Turns','count',1],['area','Area of one turn','mm&sup2;',1],
+  ['dia','...or from a diameter','mm',0.5],
+  ['gain','Gain to the ADC','ADC V per coil V',0.001],
+  ['corner','Leak corner','Hz',0.1],['bias','Midpoint tracking','Hz',0.05],
+  ['tau','Lock-in time constant','s',0.005]];
+
+function buildSettings(){
+  if(cfgBuilt||!CFG)return;
+  cfgBuilt=true;
+  $('#pinFields').innerHTML=PIN_ROLES.map(([k,lab,list])=>
+    '<div><label>'+lab+'</label><select class="txt" data-pin="'+k+'">'+pinOpts(list,CFG.pins[k])+'</select></div>').join('');
+  $('#pickFields').innerHTML=PICK_FIELDS.map(([k,lab,u,st])=>
+    '<div><label>'+lab+'</label><input class="num" type="number" step="'+st+'" data-pk="'+k+'">'+
+    '<div class="u">'+u+'</div></div>').join('');
+  $('#qmcFields').innerHTML=
+    '<div><label>Fitted</label><select class="txt" data-qmc="on"><option value="1">yes</option>'+
+    '<option value="0">no</option></select></div>'+
+    '<div><label>Mode</label><select class="txt" data-qmc="mode"><option value="3">continuous</option>'+
+    '<option value="1">normal</option></select></div>'+
+    '<div><label>Data rate (normal)</label><select class="txt" data-qmc="odr"><option value="0">10 Hz</option>'+
+    '<option value="1">50 Hz</option><option value="2">100 Hz</option><option value="3">200 Hz</option></select></div>'+
+    '<div><label>Range</label><select class="txt" data-qmc="rng"><option value="0">&#177;30 G</option>'+
+    '<option value="1">&#177;12 G</option><option value="2">&#177;8 G</option>'+
+    '<option value="3">&#177;2 G</option></select></div>';
+  $('#pinFields').addEventListener('change',e=>{
+    const el=e.target.closest('[data-pin]');if(!el)return;
+    CFG.pins[el.dataset.pin]=Number(el.value);cfgTouch();});
+  $('#pickFields').addEventListener('input',e=>{
+    const el=e.target.closest('[data-pk]');if(!el)return;
+    const k=el.dataset.pk,v=Number(el.value);
+    if(!Number.isFinite(v))return;
+    if(k==='dia'){                                  // a diameter is a way of stating the area
+      const a=Math.PI*v*v/4;
+      CFG.pickup.area=Math.round(a*100)/100;
+      const af=$('[data-pk=area]');if(af)af.value=CFG.pickup.area;
+    }else CFG.pickup[k]=v;
+    cfgTouch();});
+  $('#qmcFields').addEventListener('change',e=>{
+    const el=e.target.closest('[data-qmc]');if(!el)return;
+    CFG.qmc[el.dataset.qmc]=el.dataset.qmc==='on'?(el.value==='1'):Number(el.value);
+    cfgTouch();});
+  drawPickWire();
+}
+
+function fillSettings(){
+  if(!CFG)return;
+  buildSettings();
+  $$('[data-pin]').forEach(el=>{if(el!==document.activeElement)el.value=String(CFG.pins[el.dataset.pin]);});
+  $$('[data-pk]').forEach(el=>{
+    if(el===document.activeElement)return;
+    const k=el.dataset.pk;
+    if(k==='dia'){const a=CFG.pickup.area||0;el.value=a>0?(Math.round(Math.sqrt(4*a/Math.PI)*10)/10):'';}
+    else el.value=CFG.pickup[k];});
+  $$('[data-qmc]').forEach(el=>{
+    if(el===document.activeElement)return;
+    const k=el.dataset.qmc;
+    el.value=k==='on'?(CFG.qmc.on?'1':'0'):String(CFG.qmc[k]);});
+  const ex=$('#pickExc');
+  if(ex&&ex!==document.activeElement&&CFG.pickup.exc>0)ex.value=CFG.pickup.exc;
+  $$('#pickMode button').forEach(b=>b.classList.toggle('on',(Number(b.dataset.on)===1)===(CFG.pickup.exc>0)));
+}
+
+async function cfgSend(body){
+  cfgPushing++;
+  try{
+    const r=await api('/api/config',{method:'POST',body});
+    if(r&&r.rev)cfgRev=r.rev;
+    if(body===JSON.stringify(CFG))cfgDirty=false;
+    $('#pinWarn').classList.toggle('show',!!(r&&r.pins===false));
+    $('#cfgState').textContent='saved';
+    return true;
+  }catch(e){
+    $('#cfgState').textContent='not saved: '+(e&&e.message?e.message:'failed');
+    return false;
+  }finally{cfgPushing--;}
+}
+const cfgPush=debounce(()=>{if(CFG)cfgSend(JSON.stringify(CFG));},600);
+function cfgTouch(){cfgDirty=true;$('#cfgState').textContent='saving...';cfgPush();}
+
+/* 'pull' only when the board is genuinely ahead, or when its uptime went backwards (it restarted
+   under us), and never over an edit of ours that has not been sent yet. */
+function cfgPullAction(o){
+  if(!o.rev)return 'ignore';
+  if(!o.have)return 'adopt';
+  const rebooted=o.lastUp!==null&&o.lastUp!==undefined&&typeof o.up==='number'&&o.up<o.lastUp;
+  if(!(o.rev>o.have||rebooted))return 'ignore';
+  if(o.dirty||o.pushing)return 'ignore';
+  return 'pull';
+}
+async function cfgPull(){
+  if(cfgDirty||cfgPushing)return;
+  const r=await apiQuiet('/api/config');
+  if(cfgDirty||cfgPushing)return;
+  if(r&&r.pins){CFG=r;fillSettings();}
+}
+
+/* The front end the numbers above describe: the coil returned to a divider midpoint, so a swing of
+   either polarity lands inside the ADC's range, with the series resistor and the shunt cap setting
+   how much of a fast edge gets through. Drawn rather than described because the values are the
+   part that matters. */
+function drawPickWire(){
+  const el=$('#pickWire');if(!el)return;
+  el.innerHTML=
+  '<svg viewBox="0 0 440 118" xmlns="http://www.w3.org/2000/svg">'+
+  '<text class="n" x="8" y="14">pickup coil</text>'+
+  '<path class="p" d="M26 34 v54"/>'+
+  '<path class="p" d="M26 42 a7 7 0 1 0 0.1 0 M26 56 a7 7 0 1 0 0.1 0 M26 70 a7 7 0 1 0 0.1 0"/>'+
+  '<path class="w" d="M26 34 h44"/><path class="w" d="M26 88 h44 v-16"/>'+
+  '<path class="w" d="M70 34 h22"/>'+
+  '<rect class="w" x="92" y="27" width="34" height="14"/><text x="94" y="23">R1 10k</text>'+
+  '<path class="w" d="M126 34 h58"/>'+
+  '<path class="w" d="M160 34 v24"/><path class="c" d="M150 58 h20 M150 64 h20"/>'+
+  '<path class="w" d="M160 64 v14 M151 78 h18 M154 83 h12 M157 88 h6"/><text x="174" y="62">C1 1n</text>'+
+  '<text class="n" x="196" y="38">ADC</text>'+
+  '<path class="w" d="M184 34 h10"/>'+
+  '<path class="w" d="M70 72 h60"/>'+
+  '<text class="n" x="260" y="14">midpoint bias</text>'+
+  '<path class="w" d="M284 24 v14"/><text x="262" y="22">3V3</text>'+
+  '<rect class="w" x="267" y="38" width="34" height="14"/><text x="305" y="48">R2 100k</text>'+
+  '<path class="w" d="M284 52 v20"/>'+
+  '<path class="w" d="M130 72 h154"/>'+
+  '<rect class="w" x="267" y="72" width="34" height="14"/><text x="305" y="82">R3 100k</text>'+
+  '<path class="w" d="M284 86 v16"/>'+
+  '<path class="w" d="M274 102 h20 M277 107 h14 M280 112 h8"/><text x="298" y="110">GND</text>'+
+  '</svg>'+
+  // The caption lives outside the SVG so it reflows with the card instead of being scaled with the
+  // drawing and running off its right edge.
+  '<div class="small mut" style="padding:4px 6px 2px">'+
+  'R1 with C1 is a first-order low-pass at 1/(2&#960;R1C1) - about 16 kHz as drawn, which still '+
+  'passes a 1 &#181;s edge; raise C1 to trade edge fidelity for noise. R2/R3 hold the coil at 1.65 V '+
+  'so a swing of either polarity fits the ADC - the firmware finds that midpoint itself, so its '+
+  'exact value never has to be entered.</div>';
+}
+
+function renderPick(){
+  const s=ST,card=$('#pickCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.pkOn);
+  if(!s.pkOn)return;
+  const b=fmtUT(s.pkB),bm=fmtUT(s.pkBMax);
+  const t=[
+    tileHtml('dB/dt',fmt(s.pkRate,Math.abs(s.pkRate)>=100?0:2),'T/s','measured directly'),
+    tileHtml('|B| integrated',b[0],b[1],'from the rate'),
+    tileHtml('dB/dt peak',fmt(s.pkRateMax,s.pkRateMax>=100?0:2),'T/s','since clear'),
+    tileHtml('|B| peak',bm[0],bm[1],'since clear'),
+    tileHtml('Coil RMS',fmtV(s.pkVrms),'','at the coil'),
+    tileHtml('Midpoint',fmt(s.pkBias,3),'V','found, not entered')];
+  if(s.pkAct){
+    t.push(tileHtml('Lock-in',fmtV(s.pkMag),'','at '+fmt(s.pkExc,0)+' Hz'));
+    t.push(tileHtml('Phase',fmt(s.pkPh*57.2957795,1),'&deg;','in-phase vs quadrature'));
+  }
+  $('#pickTiles').innerHTML=t.join('');
+  $('#pickSrc').textContent=s.pkAct?('active, '+fmt(s.pkExc,0)+' Hz'):'passive';
+  $$('#pickMode button').forEach(b2=>b2.classList.toggle('on',(Number(b2.dataset.on)===1)===!!s.pkAct));
+  $('#pickNote').innerHTML=s.pkAct
+    ?'Active mode drives the excitation coil and measures only what comes back <b>at that '+
+     'frequency</b> - everything else, mains hum and the PEMF pulse included, is rejected. Amplitude '+
+     'says how much got through; phase says what changed it, since conductive loss and permeability '+
+     'move it in opposite directions.'
+    :'Passive: whatever the coil sees. dB/dt is the honest measurement - the field below it is '+
+     'integrated, and only valid above the leak corner set in Settings.';
 }
 
 function renderLive(){
@@ -690,6 +938,18 @@ $('#clrAll').onclick=()=>cmd('clear','&w=all');
 $('#qZero').onclick=()=>cmd('qzero');
 $('#qZeroClr').onclick=()=>cmd('qzeroclear');
 $('#qClrMax').onclick=()=>cmd('qclearmax');
+$('#pickClr').onclick=()=>cmd('pkclear');
+/* Active mode is a live control, not a settings edit: it goes out as a command and the board folds
+   it into its own saved document, so the Settings tab sees the same number next time it reads. */
+const excPush=()=>{
+  const on=(document.querySelector('#pickMode button.on')||{dataset:{on:'0'}}).dataset.on==='1';
+  const hz=on?clamp(Number($('#pickExc').value)||1000,200,2000):0;
+  if(CFG)CFG.pickup.exc=hz;
+  cmd('exc','&hz='+hz).then(()=>{cfgRev=0;});   // re-learn the rev the board now reports
+};
+$('#pickMode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  $$('#pickMode button').forEach(x=>x.classList.toggle('on',x===b));excPush();});
+$('#pickExc').addEventListener('change',excPush);
 const qmcPush=()=>cmd('qmode','&m='+(document.querySelector('#qmcMode button.on')||{dataset:{m:3}}).dataset.m+
   '&rng='+$('#qmcRng').value+'&odr='+$('#qmcOdr').value);
 $('#qmcMode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
@@ -709,8 +969,15 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();
-  if(TAB==='set')renderDev();
+  connPaint();renderLive();renderQmc();renderPick();
+  if(ST){
+    const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
+    if(act==='pull')await cfgPull();
+    if(act!=='ignore')cfgRev=ST.rev;
+    lastUp=ST.up;
+    if(!CFG&&!cfgPushing)await cfgPull();
+  }
+  if(TAB==='set'){renderDev();fillSettings();}
   if(TAB==='scope'&&ST){
     const k=(turn++)%3;
     if(k===0){const r=await apiQuiet('/api/wave?ch='+SCOPE.ch+'&us='+SCOPE.us+'&trig='+(SCOPE.trig?1:0));

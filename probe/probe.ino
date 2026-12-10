@@ -13,9 +13,11 @@
  *   GPIO 1  49E hall, coil centre        GPIO 2  49E hall, coil perimeter
  *   GPIO 3  10k NTC, coil face           GPIO 4  10k NTC, MOSFET
  *   GPIO 5  I2C SDA                      GPIO 6  I2C SCL        (QMC5883P at 0x2C, optional)
+ *   pickup coil in: unassigned            excitation out: unassigned  (both set from the page)
  *
- * Files: sense.cpp (the 4-channel DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery),
- * filt.h / fft.h / sclock.h (DSP), link.h (wire format, byte-identical to the controller's copy).
+ * Files: sense.cpp (the DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery), pickup.h
+ * (Faraday scaling, leaky integrator, lock-in), pcfg.h (settings), filt.h / fft.h / sclock.h (DSP),
+ * link.h (wire format, byte-identical to the controller's copy).
  */
 #include <WiFi.h>
 #include <WebServer.h>
@@ -29,6 +31,8 @@
 #include "sense.h"
 #include "edge.h"
 #include "qmc.h"
+#include "pickup.h"
+#include "pcfg.h"
 #include "link.h"
 #include "json.h"
 #include "probeui.h"
@@ -47,12 +51,64 @@ static mg::LinkState rxState;
 static bool rxHave = false;
 static uint32_t rxAtMs = 0;
 
-// pins, stored as the page sends them
-struct ProbePins { int8_t hallC, hallP, thC, thF; };
-static ProbePins pins = {1, 2, 3, 4};
+// Settings. The board serialises its own document (pcfg.h) instead of storing the page's text, so
+// a POST from the Settings tab and a mode button on the Live tab produce the same saved state.
+static mg::ProbeCfg cfg;
 static QmcCfg qcfg = {true, 5, 6, QMC_CONTINUOUS, QMC_ODR_200, 0, 0, QMC_RNG_8G, 0};
-static String cfgRaw;
 static uint32_t cfgRev = 1;
+static bool cfgDirty = false;
+static uint32_t cfgDirtyAt = 0;
+static const size_t CFG_MAX_BYTES = 2048;
+
+// ---- settings ---------------------------------------------------------------------------------
+// Everything the page can change lands in one of three places: the ADC scan (which has to be
+// rebuilt when a pin moves), the pickup chain, or the magnetometer driver. applyHardware() is the
+// one path to all three, so a push from the page and a reload out of NVS cannot diverge.
+static void applyHardware() {
+  senseBegin(cfg.pins.hallC, cfg.pins.hallP, cfg.pins.thC, cfg.pins.thF, -1, cfg.pins.pickup);
+  senseSetPickup(cfg.pickup());
+  senseExcite(cfg.pins.exc, cfg.pk.exciteHz);
+  qcfg.on = cfg.qmc.on;
+  qcfg.sda = (int8_t)cfg.pins.sda;
+  qcfg.scl = (int8_t)cfg.pins.scl;
+  qcfg.mode = cfg.qmc.mode;
+  qcfg.odr = cfg.qmc.odr;
+  qcfg.rng = cfg.qmc.rng;
+  qmcSetCfg(qcfg);
+}
+
+// NVS writes sit behind a couple of seconds of quiet: the Settings tab pushes on every keystroke
+// and a flash write inside the sampler's stride is what made the controller trip its own probe
+// watchdog mid-treatment.
+static void cfgSaveNow() {
+  char doc[512];
+  const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
+  if (n > 0 && n < (int)sizeof doc) prefs.putBytes("cfg", doc, (size_t)n);
+  cfgDirty = false;
+}
+
+static void cfgTouch() {
+  cfgDirty = true;
+  cfgDirtyAt = millis();
+  cfgRev++;
+}
+
+static void cfgLoad() {
+  mg::ProbeCfg c;
+  c.setDefaults();
+  size_t n = prefs.getBytesLength("cfg");
+  if (n > 0 && n <= CFG_MAX_BYTES) {
+    char* buf = (char*)malloc(n + 1);
+    if (buf) {
+      prefs.getBytes("cfg", buf, n);
+      buf[n] = 0;
+      bool pinsOk = true;
+      if (!mg::pcfgFromJson(buf, n, c, &pinsOk)) c.setDefaults();
+      free(buf);
+    }
+  }
+  cfg = c;
+}
 
 // ---- ESP-NOW ---------------------------------------------------------------------------------
 static const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -135,7 +191,7 @@ static void handleState() {
   const bool haveEdge = coilEdge(&e);
   QmcSnap q;
   qmcCopy(q);
-  char buf[1100];
+  char buf[1500];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -145,7 +201,10 @@ static void handleState() {
     "\"eon\":%lu,\"eper\":%lu,\"ecyc\":%lu,\"erun\":%d,"
     "\"lk\":%d,\"lkhz\":%.1f,\"lkpw\":%.0f,\"lkstate\":%d,\"lkel\":%.1f,\"lktot\":%.1f,"
     "\"qp\":%d,\"qok\":%d,\"qx\":%.2f,\"qy\":%.2f,\"qz\":%.2f,\"qm\":%.2f,\"qmax\":%.2f,"
-    "\"qrate\":%.0f,\"qovf\":%d,\"qz0\":%d,\"qmode\":%d,\"qrng\":%d}",
+    "\"qrate\":%.0f,\"qovf\":%d,\"qz0\":%d,\"qmode\":%d,\"qrng\":%d,"
+    "\"pkOn\":%d,\"pkV\":%.5f,\"pkBias\":%.3f,\"pkRate\":%.4f,\"pkB\":%.3f,"
+    "\"pkRateMax\":%.4f,\"pkBMax\":%.3f,\"pkVrms\":%.5f,"
+    "\"pkAct\":%d,\"pkMag\":%.5f,\"pkPh\":%.3f,\"pkExc\":%.0f}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -158,7 +217,10 @@ static void handleState() {
     rxHave ? rxState.hz : 0.f, rxHave ? rxState.pwUs : 0.f,
     rxHave ? (int)rxState.state : 0, rxHave ? rxState.elapsed : 0.f, rxHave ? rxState.total : 0.f,
     q.present ? 1 : 0, q.ok ? 1 : 0, q.x, q.y, q.z, q.mag, q.magMax,
-    q.rate, q.overflow ? 1 : 0, q.zeroed ? 1 : 0, (int)qcfg.mode, (int)qcfg.rng);
+    q.rate, q.overflow ? 1 : 0, q.zeroed ? 1 : 0, (int)qcfg.mode, (int)qcfg.rng,
+    s.pkFitted ? 1 : 0, s.pkV, s.pkBias, s.pkDbdt, s.pkB,
+    s.pkDbdtMax, s.pkBMax, s.pkVrms,
+    s.pkActive ? 1 : 0, s.pkLkMag, s.pkLkPhase, s.pkExcHz);
   sendJson(200, buf);
 }
 
@@ -220,6 +282,34 @@ static void handleFold() {
   sendJson(200, out);
 }
 
+static void handleConfigGet() {
+  char doc[512];
+  const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
+  sendJson(200, (n > 0 && n < (int)sizeof doc) ? doc : "{}");
+}
+
+static void handleConfigPost() {
+  if (!server.hasArg("plain")) { sendJson(400, "{\"ok\":false,\"err\":\"no body\"}"); return; }
+  const String& body = server.arg("plain");
+  if (body.length() > CFG_MAX_BYTES) { sendJson(413, "{\"ok\":false,\"err\":\"too big\"}"); return; }
+  mg::ProbeCfg c;
+  bool pinsOk = true;
+  if (!mg::pcfgFromJson(body.c_str(), body.length(), c, &pinsOk)) {
+    sendJson(400, "{\"ok\":false,\"err\":\"bad json\"}");
+    return;
+  }
+  // A pin set the board cannot wire is reported as such and the rest of the push still lands -
+  // refusing the whole document over one dropdown is what made the controller unsettable.
+  const bool pinsMoved = memcmp(&c.pins, &cfg.pins, sizeof c.pins) != 0;
+  cfg = c;
+  applyHardware();
+  cfgTouch();
+  char buf[96];
+  snprintf(buf, sizeof buf, "{\"ok\":true,\"rev\":%lu,\"pins\":%s,\"rewired\":%s}",
+           (unsigned long)cfgRev, pinsOk ? "true" : "false", pinsMoved ? "true" : "false");
+  sendJson(200, buf);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -235,11 +325,21 @@ static void handleCmd() {
     // Normal is paced by ODR and sips current; continuous free-runs near 1500 Hz. The ODR setting
     // does nothing in continuous mode, which is worth not hiding from whoever is reading the page.
     const int m = server.arg("m").toInt();
-    qcfg.mode = (uint8_t)(m == 1 ? QMC_NORMAL : QMC_CONTINUOUS);
-    if (server.hasArg("odr")) qcfg.odr = (uint8_t)constrain(server.arg("odr").toInt(), 0, 3);
-    if (server.hasArg("rng")) qcfg.rng = (uint8_t)constrain(server.arg("rng").toInt(), 0, 3);
-    qmcSetCfg(qcfg);
+    cfg.qmc.mode = (uint8_t)(m == 1 ? QMC_NORMAL : QMC_CONTINUOUS);
+    if (server.hasArg("odr")) cfg.qmc.odr = (uint8_t)constrain(server.arg("odr").toInt(), 0, 3);
+    if (server.hasArg("rng")) cfg.qmc.rng = (uint8_t)constrain(server.arg("rng").toInt(), 0, 3);
+    applyHardware();
+    cfgTouch();
   }
+  else if (c == "exc") {
+    // Active mode from the Live tab: 0 stops the excitation, anything else is the drive frequency
+    // (pcfg.h holds it to the 200-2000 Hz band). The lock-in follows whatever is driving.
+    const float hz = server.arg("hz").toFloat();
+    cfg.pk.exciteHz = hz <= 0.f ? 0.f : (hz < 200.f ? 200.f : (hz > 2000.f ? 2000.f : hz));
+    applyHardware();
+    cfgTouch();
+  }
+  else if (c == "pkclear") senseClearStats(SENSE_CLR_PICK);
   else { sendJson(400, "{\"ok\":false,\"err\":\"cmd\"}"); return; }
   handleState();
 }
@@ -255,8 +355,10 @@ void setup() {
   delay(150);
   prefs.begin("mag-probe", false);
 
-  senseBegin(pins.hallC, pins.hallP, pins.thC, pins.thF, -1);
-  qmcBegin(qcfg);
+  cfgLoad();
+  applyHardware();                 // the ADC scan, the pickup chain and the magnetometer, from cfg
+  qmcBegin(qcfg);                  // ... after applyHardware has filled qcfg, so it starts on the
+                                   // saved pins rather than probing the defaults first
   SenseCal cal{1.4f, 1.4f, 3.3f, true, 3950.f, 10.f, 10.f, false};
   senseSetCal(cal);
   SenseFilt filt{0, false, 60, 0, 0.f, 0.f};
@@ -285,6 +387,8 @@ void setup() {
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/state", HTTP_GET, handleState);
+  server.on("/api/config", HTTP_GET, handleConfigGet);
+  server.on("/api/config", HTTP_POST, handleConfigPost);
   server.on("/api/wave", HTTP_GET, handleWave);
   server.on("/api/spec", HTTP_GET, handleSpec);
   server.on("/api/fold", HTTP_GET, handleFold);
@@ -312,6 +416,7 @@ void loop() {
   ArduinoOTA.handle();
 
   const uint32_t ms = millis();
+  if (cfgDirty && (uint32_t)(ms - cfgDirtyAt) > 2000) cfgSaveNow();
   static uint32_t txAt = 0, idleAt = 0;
   if ((uint32_t)(ms - idleAt) >= 100) {        // let the edge detector notice the field stopping
     idleAt = ms;

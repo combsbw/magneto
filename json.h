@@ -4,6 +4,10 @@
 // path of the value ("profiles.load.colors.0", "pins.timer.r"). Objects and arrays are walked, null is skipped.
 // Returns false if the document is not valid JSON. Plain C++, so it builds on a PC too.
 #pragma once
+// Also a classic guard: the probe keeps a byte-identical copy of this file at a different path, and
+// a host build that reaches both (test/host_test.cpp does) would otherwise define all of it twice.
+#ifndef MG_JSON_H
+#define MG_JSON_H
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,3 +178,5 @@ inline bool jsonWalk(const char* s, size_t n, JsonLeaf fn, void* ctx) {
 }
 
 }  // namespace mg
+
+#endif  // MG_JSON_H

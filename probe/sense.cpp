@@ -11,6 +11,7 @@
 #include "edge.h"
 #include "fft.h"
 #include "filt.h"
+#include "pickup.h"
 #include "sclock.h"
 
 // ---- geometry of the pipeline ----------------------------------------------------------------------------------------
@@ -46,12 +47,27 @@ static mg::BiquadState sNotchSt[2];
 static mg::BandPass sBandCoef;
 static mg::BandState sBandSt[2];
 
+// pickup coil: the chain owns its own bias estimate, integrator and lock-in (pickup.h), so all the
+// sampler does is hand it decimated volts.
+static mg::PickupChain sPick;
+static mg::PickupCfg sPickCfg = {1.f, 1e-4f, 1.f, 1.f, 0.5f, 0.f, 0.05f};
+static volatile bool sPickDirty = false;
+static mg::PickupCfg sPickPend;
+static double sPickSum = 0;
+static int sPickN = 0;
+// excitation output for active mode (a square wave on its own LEDC channel, not an ADC role)
+static const int kExcCh = 0;
+static int sExcGpio = -1;
+static float sExcHz = 0.f;
+
 // Roles, not slots: a board fits whichever of these it has and the scan pattern is built from the
 // ones that are present, so a control board with nothing but a battery divider is as valid as a
 // fully populated one. -1 is "not fitted" throughout.
-enum { ROLE_HALL_C = 0, ROLE_HALL_P, ROLE_TH_C, ROLE_TH_F, ROLE_BAT, ROLE_N };
-static int sGpio[ROLE_N] = {-1, -1, -1, -1, -1};
-static int sChan[ROLE_N] = {-1, -1, -1, -1, -1};
+// ROLE_PICKUP sits with the halls rather than with the thermistors: it is a fast channel, decimated
+// and processed per sample, and the slow-channel branch below is "everything from ROLE_TH_C on".
+enum { ROLE_HALL_C = 0, ROLE_HALL_P, ROLE_PICKUP, ROLE_TH_C, ROLE_TH_F, ROLE_BAT, ROLE_N };
+static int sGpio[ROLE_N] = {-1, -1, -1, -1, -1, -1};
+static int sChan[ROLE_N] = {-1, -1, -1, -1, -1, -1};
 static int sFitted = 0;                       // how many roles are in the scan
 static inline bool roleOn(int r) { return sChan[r] >= 0; }
 static bool sAdcUp = false;
@@ -144,7 +160,7 @@ static volatile bool sSpecReset = false;
 static float sPkHz = 0, sPkAmp = 0, sPkSnr = 0;
 static float sProcHz = 0;                  // nominal/filter rate per hall channel (kept > 0 while configured)
 static float sMeasHz = 0;                  // live measured rate per hall channel (0 when stalled)
-static uint32_t sRate[ROLE_N] = {0, 0, 0, 0, 0};
+static uint32_t sRate[ROLE_N] = {0, 0, 0, 0, 0, 0};
 static uint32_t sRateT0 = 0;
 
 // battery divider: a slow average published once per thermistor window
@@ -292,6 +308,9 @@ static bool adcStart() {
     sMeasHz = sProcHz;
     sClk.reset(1e6 / sProcHz);
     recomputeFilters();
+    sPick.configure(sProcHz, sPickCfg);
+    sPickSum = 0;
+    sPickN = 0;
     liveSize();
     Serial.printf("sense: ADC dma %u Hz total, ~%.0f Hz per hall channel\n", hz, sProcHz);
     return true;
@@ -510,6 +529,28 @@ static void publishSnap() {
   s.clk = sClk.locked();
   s.batV = sBatV;
   s.batOk = !isnan(sBatV);
+  if (roleOn(ROLE_PICKUP)) {
+    const mg::PickupOut po = sPick.out();
+    s.pkFitted = true;
+    s.pkV = po.volts;
+    s.pkBias = po.bias;
+    s.pkDbdt = po.dbdt;
+    s.pkB = po.bUt;
+    s.pkDbdtMax = po.dbdtMax;
+    s.pkBMax = po.bMaxUt;
+    s.pkVrms = po.vRms;
+    s.pkActive = po.active;
+    s.pkLkMag = po.lkMag;
+    s.pkLkPhase = po.lkPhase;
+    s.pkExcHz = sExcHz;
+  } else {
+    s.pkFitted = false;
+    s.pkV = s.pkBias = s.pkDbdt = s.pkB = 0.f;
+    s.pkDbdtMax = s.pkBMax = s.pkVrms = 0.f;
+    s.pkActive = false;
+    s.pkLkMag = s.pkLkPhase = 0.f;
+    s.pkExcHz = sExcHz;
+  }
   s.tC = sTempF[0]; s.tF = sTempF[1];
   s.dtdtC = sDtdt[0]; s.dtdtF = sDtdt[1];
   s.okC = sThOk[0]; s.okF = sThOk[1];
@@ -575,6 +616,13 @@ static void applyPendingCommands() {
     if (vccChanged && !sZeroed[1]) sVz[1] = sCal.vcc * 0.5f;
     sHoldoff = sProcIdx + (uint32_t)(sProcHz * HOLD_SEC);
   }
+  if (sPickDirty) {
+    sPickCfg = sPickPend;
+    sPickDirty = false;
+    sPick.configure(sProcHz, sPickCfg);     // a geometry or gain change invalidates what it holds
+    sPickSum = 0;
+    sPickN = 0;
+  }
   if (sFiltDirty) {
     sFilt = sFiltPend;
     sFiltDirty = false;
@@ -624,7 +672,10 @@ static void applyPendingCommands() {
   if (clr) {
     if (clr & SENSE_CLR_MAX) { sBMax[0] = sBMax[1] = 0; sDbMax[0] = sDbMax[1] = 0; }
     if (clr & SENSE_CLR_AVG) { sAvgSum[0] = sAvgSum[1] = 0; sRmsSq = 0; sStatN = 0; sStatT0 = millis(); }
-    if (clr == SENSE_CLR_ALL) { sFoldReset = true; sSpecReset = true; }
+    // The pickup keeps one window for both its peaks and its RMS, so either clear resets it - and
+    // SENSE_CLR_PICK clears only that, for the card that owns it.
+    if (clr & (SENSE_CLR_MAX | SENSE_CLR_AVG | SENSE_CLR_PICK)) sPick.clearStats();
+    if ((clr & SENSE_CLR_ALL) == SENSE_CLR_ALL) { sFoldReset = true; sSpecReset = true; }
     publishSnap();                     // the command's reply reads this, not a 50 ms-old snapshot
   }
 }
@@ -752,6 +803,15 @@ static void senseTask(void*) {
           sBatN++;
           continue;
         }
+        if (slot == ROLE_PICKUP) {                         // pickup coil: decimated like the halls
+          sPickSum += volts;
+          if (++sPickN >= kDecim) {
+            sPick.push((float)(sPickSum / sPickN));
+            sPickSum = 0;
+            sPickN = 0;
+          }
+          continue;
+        }
         if (slot >= ROLE_TH_C) {                           // thermistor: just accumulate
           sThSum[slot - ROLE_TH_C] += volts;
           sThN[slot - ROLE_TH_C]++;
@@ -814,6 +874,7 @@ static void senseTask(void*) {
       if (refCount > 0) {
         sProcHz = sMeasHz;
         recomputeFilters();     // coefficients depend on sProcHz, which just moved
+        sPick.retune(sProcHz);  // ... and so do the pickup's, but without dropping the field it holds
         sLiveDtMs = 1000.f * (float)sLiveK / sProcHz;
       }
       for (int r = 0; r < ROLE_N; r++) sRate[r] = 0;
@@ -896,9 +957,9 @@ static void fftTask(void*) {
 }
 
 // ---- public API -------------------------------------------------------------------------------------------------------
-bool senseBegin(int hallC, int hallP, int thC, int thF, int bat) {
+bool senseBegin(int hallC, int hallP, int thC, int thF, int bat, int pickup) {
   static bool once = false;
-  sGpio[ROLE_HALL_C] = hallC; sGpio[ROLE_HALL_P] = hallP;
+  sGpio[ROLE_HALL_C] = hallC; sGpio[ROLE_HALL_P] = hallP; sGpio[ROLE_PICKUP] = pickup;
   sGpio[ROLE_TH_C] = thC; sGpio[ROLE_TH_F] = thF; sGpio[ROLE_BAT] = bat;
   if (once) { sRestart = true; return true; }
   once = true;
@@ -957,6 +1018,39 @@ void senseSetCal(const SenseCal& cal) {
   sCalPend = cal;
   sCalDirty = true;
 }
+
+void senseSetPickup(const mg::PickupCfg& cfg) {
+  sPickPend = cfg;
+  sPickDirty = true;
+}
+
+mg::PickupCfg senseGetPickup() { return sPickCfg; }
+
+// The excitation square wave. Its own LEDC channel, 10-bit at 50 % duty, so the pin swings rail to
+// rail at the asked-for rate; the pickup channel then only has to be told that rate to lock to it.
+void senseExcite(int gpio, float hz) {
+  const bool off = gpio < 0 || !(hz > 0.f);
+  if (sExcGpio >= 0 && (off || gpio != sExcGpio)) {
+    ledcWrite(kExcCh, 0);
+    ledcDetachPin(sExcGpio);
+    pinMode(sExcGpio, INPUT);
+    sExcGpio = -1;
+  }
+  if (off) {
+    sExcHz = 0.f;
+    return;
+  }
+  if (hz < 20.f) hz = 20.f;
+  if (hz > 20000.f) hz = 20000.f;
+  ledcSetup(kExcCh, (uint32_t)(hz + 0.5f), 10);
+  if (sExcGpio != gpio) ledcAttachPin(gpio, kExcCh);
+  ledcWrite(kExcCh, 512);
+  sExcGpio = gpio;
+  sExcHz = hz;
+}
+
+int senseExcitePin() { return sExcGpio; }
+float senseExciteHz() { return sExcHz; }
 
 void senseSetFilt(const SenseFilt& filt) {
   sFiltPend = filt;

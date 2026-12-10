@@ -9,6 +9,8 @@
 #pragma once
 #include <stdint.h>
 
+#include "pickup.h"
+
 struct SenseCal {
   float sens5c, sens5p;   // hall mV per gauss at 5 V (center, perimeter)
   float vcc;              // hall supply
@@ -36,6 +38,14 @@ struct SenseSnap {
   bool clk;               // the sample clock is locked (fold, trigger and zero gating are live)
   float batV;              // volts at the battery divider midpoint, NaN when not fitted
   bool batOk;
+  // Pickup coil. A coil reports dB/dt directly (Faraday) and the field only by integration, so both
+  // are published: pkDbdt in T/s, pkB in microtesla. pkV is the AC volts at the coil with the entered
+  // gain removed, pkBias the midpoint the chain found for itself. pkLkMag / pkLkPhase are the lock-in
+  // output in active mode, in coil volts and radians.
+  bool pkFitted, pkActive;
+  float pkV, pkBias, pkDbdt, pkB;
+  float pkDbdtMax, pkBMax, pkVrms;
+  float pkLkMag, pkLkPhase, pkExcHz;
   // Thermistors, Fahrenheit. ok = probe answers (not stuck at a rail).
   float tC, tF;
   float dtdtC, dtdtF;     // degF per minute, over a 15-45 s lookback
@@ -58,12 +68,22 @@ struct SenseFilt {
   float lpHz;        // band-pass low-pass corner, 0 = off
 };
 
-// Claims the four ADC pins and starts the DMA controller plus the two tasks. Call once from setup;
+// Claims the ADC pins and starts the DMA controller plus the two tasks. Call once from setup;
 // call again (same function) after a pin change - it restarts the controller cleanly.
 // Any of these may be -1 (not fitted); the scan is built from whichever are present.
-bool senseBegin(int hallC, int hallP, int thC, int thF, int bat);
+bool senseBegin(int hallC, int hallP, int thC, int thF, int bat, int pickup);
 void senseSetCal(const SenseCal& cal);
 void senseSetFilt(const SenseFilt& filt);
+
+// Pickup coil. Changing the geometry, the gain or the leak corner restarts the chain (what it was
+// integrating was computed against the old numbers); exciteHz > 0 arms the lock-in at that
+// frequency, which is what "active mode" is. senseExcite() drives the excitation coil - pass
+// gpio < 0 or hz <= 0 to release the pin.
+void senseSetPickup(const mg::PickupCfg& cfg);
+mg::PickupCfg senseGetPickup();
+void senseExcite(int gpio, float hz);
+int senseExcitePin();
+float senseExciteHz();
 
 // 0 center, 1 perimeter, 2 both. Collects 0.5 s of quiet field (a whole number of 50 and 60 Hz mains
 // cycles) and stores it as the zero. With the coil running, samples inside a pulse and its decay are
@@ -71,7 +91,7 @@ void senseSetFilt(const SenseFilt& filt);
 // SenseSnap.zBusy / zSeq say when it is done.
 void senseZero(int which);
 void senseZeroClear(int which);
-enum { SENSE_CLR_MAX = 1, SENSE_CLR_AVG = 2, SENSE_CLR_ALL = 3 };
+enum { SENSE_CLR_MAX = 1, SENSE_CLR_AVG = 2, SENSE_CLR_ALL = 3, SENSE_CLR_PICK = 4 };
 // Clears and waits (up to ~150 ms) until the sampler has done it and published fresh numbers, so the
 // reply to the command already shows the cleared stats.
 void senseClearStats(uint8_t bits);
