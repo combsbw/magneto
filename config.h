@@ -43,6 +43,14 @@ struct BattCfg {
   float warnMin;        // minutes
 };
 
+// The measurement probe, reached over ESP-NOW. When the probe owns the thermistors, the link is
+// part of the safety chain - so losing it has to be treated as a fault, not as silence.
+struct LinkCfg {
+  bool on;
+  bool required;     // a treatment stops if the link drops while it is running
+  float lostSec;     // how long silence is tolerated before the link counts as down
+};
+
 struct Safety {
   float coilMaxF;    // coil-face thermistor limit, Fahrenheit internally
   float fetMaxF;
@@ -96,6 +104,7 @@ struct FiltCfg {
 struct Config {
   Pins pins;
   BattCfg bat;
+  LinkCfg link;
   Plan plan;
   float maxHz, maxPw;      // slider ceilings; 0 = none. Enforced on tune while the coil is on.
   Safety safe;
@@ -112,6 +121,7 @@ struct Config {
     // "not fitted" so a new field can never collide with a pin an existing board already uses.
     pins = Pins{7, -1, -1, -1, -1, 6, 4, 3, 5, -1, 1, true, false};
     bat = BattCfg{true, 100.f, 100.f, 1100.f, 0.15f, 0.f, 0.f, 0.03f, true, 10.f};
+    link = LinkCfg{true, true, 3.f};
     plan.reset();
     plan.n = 1;
     plan.st[0] = Stage{true, 10.f, 100.f, 1200.f, Rgb{80.f, 200.f, 255.f}};
@@ -173,6 +183,13 @@ inline void cfgLeaf(void* vctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "bat")) { c.pins.bat = (int8_t)i; x->sawBat = true; }
     else if (!strcmp(k, "anode")) c.pins.anode = num != 0;
     else if (!strcmp(k, "coilLow")) c.pins.coilLow = num != 0;
+    return;
+  }
+  if (strncmp(path, "link.", 5) == 0) {
+    const char* k = path + 5;
+    if (!strcmp(k, "on")) c.link.on = num != 0;
+    else if (!strcmp(k, "required")) c.link.required = num != 0;
+    else if (!strcmp(k, "lostSec")) c.link.lostSec = clampf(f, 1.f, 60.f);
     return;
   }
   if (strncmp(path, "bat.", 4) == 0) {

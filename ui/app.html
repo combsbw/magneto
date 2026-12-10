@@ -414,6 +414,12 @@ details.fold>div{padding-bottom:11px}
     <div class="ch h160 mt8"><canvas id="chBat"></canvas><div class="cap" id="batCap">charge, last hour</div></div>
   </div>
 
+  <div class="card hide" id="linkCard">
+    <h2>Probe <span class="sp"></span><span class="pill" id="linkPill"><span class="dot"></span><span id="linkTxt">—</span></span></h2>
+    <div class="tiles" id="linkTiles"></div>
+    <div class="note small mt8" id="linkNote"></div>
+  </div>
+
   <div class="card">
     <h2>Timer</h2>
     <div class="chips" id="timerChips">
@@ -815,6 +821,23 @@ details.fold>div{padding-bottom:11px}
   </div>
 
   <div class="card">
+    <h2>Measurement probe</h2>
+    <div class="row"><div class="lbl">Use a probe<span class="small mut">ESP-NOW, no network needed</span></div>
+      <span class="switch"><input type="checkbox" id="k_on"><i></i></span></div>
+    <div class="row"><div class="lbl">Treatment needs it<span class="small mut">stops the coil if the probe goes
+      quiet - leave on while the probe owns the thermistors</span></div>
+      <span class="switch"><input type="checkbox" id="k_req"><i></i></span></div>
+    <div class="row"><div class="lbl">Call it lost after</div>
+      <input class="num" id="k_lost" type="number" min="1" max="60" step="1"> <span class="small mut">s</span></div>
+    <div class="flex mt8"><button class="btn sm ghost" id="k_forget">Forget paired probe</button>
+      <span class="small mut" id="k_peer"></span></div>
+    <div class="note small">The first probe heard is adopted and remembered, so a second one switched on nearby
+      cannot quietly take over a running treatment's safety source. ESP-NOW rides the Wi-Fi channel this device
+      is already on, so both boards must share one: a controller hosting its own access point and a probe on a
+      router will not hear each other.</div>
+  </div>
+
+  <div class="card">
     <h2>Battery</h2>
     <div class="row"><div class="lbl">Battery monitoring<span class="small mut">needs a divider on an ADC pin</span></div>
       <span class="switch"><input type="checkbox" id="b_on"><i></i></span></div>
@@ -1100,6 +1123,7 @@ function defCfg(){return{
     rFrom:-1,rTo:-1,rN:1},
   max:{hz:0,pw:0},
   bat:{on:true,rTop:100,rBot:100,mAh:1100,esr:0.15,adcLoad:0,loadA:0,floor:0.03,warnOn:true,warnMin:10},
+  link:{on:true,required:true,lostSec:3},
   safe:{coilMax:110,fetMax:140,coilRate:20,fetRate:20,on:true,needReset:true,needProbe:true,
     magAp:true,magUt:3000,magSec:5},
   led:{mode:0,col:'#50c8ff',master:80,dataSrc:0,dataMin:70,dataMax:110,coilBright:100},
@@ -1492,7 +1516,8 @@ function planWindows(run,ui){
 }
 
 function stTrip(code){return['','Coil temperature limit','MOSFET temperature limit','Coil heating too fast',
-  'MOSFET heating too fast','Drive pin stuck on','Thermistor stopped answering'][code]||'Safety stop';}
+  'MOSFET heating too fast','Drive pin stuck on','Thermistor stopped answering',
+  'The measurement probe went quiet'][code]||'Safety stop';}
 
 function renderState(){
   const s=ST;
@@ -1540,7 +1565,8 @@ function renderState(){
   const tb=$('#tripBox');
   if(trip&&s){tb.classList.remove('hide');
     tb.innerHTML='<b>'+stTrip(s.trip)+'.</b> The coil is off and stays off until the stop is reset.'+
-      (s.trip>=1&&s.trip<=4?' Let it cool: the reset only takes once a fresh reading is back under the limit.':'');}
+      (s.trip>=1&&s.trip<=4?' Let it cool: the reset only takes once a fresh reading is back under the limit.':'')+
+      (s.trip===7?' It owns the temperature probes, so with it off the air there is nothing watching the coil. Check it is powered and on the same Wi-Fi channel.':'');}
   else tb.classList.add('hide');
   $('#probeNote').classList.toggle('hide',!(s&&idle&&cfg.safe.on&&cfg.safe.needProbe&&(!s.okc||!s.okf)));
   const ce=$('#cfgErrNote');
@@ -1567,6 +1593,7 @@ function renderState(){
   slidersPaint();          // the ceiling row locks with the run state, and the device echo updates
   if(TAB==='set')magPaint();
   renderBattery();
+  renderLink();
   renderMeasure&&renderMeasure();
 }
 function tempTile(tile,v,sub,tF,ok,rate,limF){
@@ -1790,6 +1817,34 @@ function renderBattery(){
       hlines:[{v:cfg.bat.floor*100,color:cssVar('--bad')}]});
     $('#batCap').textContent='charge %, last '+fmt(span,span<2?1:0)+(inSec?' s':' min')+' · reserve dashed';
   }
+}
+
+/* ================= the measurement probe ================= */
+function renderLink(){
+  const card=$('#linkCard'),s=ST;
+  const on=!!(s&&cfg.link.on);
+  card.classList.toggle('hide',!on);
+  if(!on)return;
+  const up=!!s.lk,paired=!!s.lkp;
+  const pill=$('#linkPill');
+  pill.classList.toggle('ok',up);
+  pill.classList.toggle('cx',!up&&paired);
+  $('#linkTxt').textContent=up?'connected':(paired?'not answering':'listening for a probe');
+  const f=Number(s.lkflg)||0;
+  const t=[];
+  if(up&&(f&1))t.push(tileHtml('Coil face',fmt(degOut(s.lkt),1),degSym(),'from the probe'));
+  if(up&&(f&2))t.push(tileHtml('MOSFET',fmt(degOut(s.lkf),1),degSym(),'from the probe'));
+  t.push(tileHtml('Channel',String(s.lkch||'—'),'','Wi-Fi channel in use'));
+  if(paired)t.push(tileHtml('Last heard',up?(fmt((Number(s.lkage)||0)/1000,1)+' s'):'—','',
+    (Number(s.lklost)||0)+' frames lost'));
+  $('#linkTiles').innerHTML=t.join('');
+  const note=$('#linkNote');
+  if(!paired)note.textContent='No probe paired yet. Power one on; the first one heard is adopted and remembered. '+
+    'Both boards have to be on the same Wi-Fi channel - this device is on '+(s.lkch||'?')+'.';
+  else if(!up)note.innerHTML='<b>The probe is not answering.</b> It owns the temperature probes, so while it is '+
+    'quiet nothing is watching the coil'+(cfg.link.required?' and a treatment will not start.':'.');
+  else note.textContent='Temperatures from the probe are held to the same limits as a local one, and the hotter '+
+    'reading wins, so adding a source only ever makes the safety gate stricter.';
 }
 
 /* ================= commands ================= */
@@ -3086,6 +3141,19 @@ $('#t_rs').addEventListener('change',e=>{cfg.therm.rs=clamp(Number(e.target.valu
 $('#t_top').addEventListener('change',e=>{cfg.therm.top=e.target.checked;touch();});
 $('#h_gap').addEventListener('change',e=>{cfg.coil.gap=clamp(Number(e.target.value)||2,0,20);touch();});
 
+/* ================= settings: probe ================= */
+function fillLink(){
+  $('#k_on').checked=cfg.link.on;
+  $('#k_req').checked=cfg.link.required;
+  const el=$('#k_lost');if(el!==document.activeElement)el.value=cfg.link.lostSec;
+  $('#k_peer').textContent=ST&&ST.lkp?'paired':'nothing paired';
+}
+$('#k_on').addEventListener('change',e=>{cfg.link.on=e.target.checked;touch();renderLink();});
+$('#k_req').addEventListener('change',e=>{cfg.link.required=e.target.checked;touch();});
+$('#k_lost').addEventListener('change',e=>{cfg.link.lostSec=clamp(Number(e.target.value)||3,1,60);fillLink();touch();});
+$('#k_forget').onclick=()=>twoTap($('#k_forget'),async()=>{
+  await apiQuiet('/api/cmd?c=linkforget',{method:'POST'});fillLink();},'Forget it?');
+
 /* ================= settings: battery ================= */
 function fillBatt(){
   const set=(id,v)=>{const el=$('#'+id);if(el!==document.activeElement)el.value=v;};
@@ -3409,7 +3477,7 @@ function fillAll(){
   $('#stagesOn').checked=cfg.ui.stagesOn;
   $('#stagesBody').classList.toggle('hide',!cfg.ui.stagesOn);
   $('#stagesOffNote').classList.toggle('hide',cfg.ui.stagesOn);
-  fillCoilInputs();fillBatt();fillSafety();fillLed();fillSensors();fillPins();fillFilt();
+  fillCoilInputs();fillBatt();fillLink();fillSafety();fillLed();fillSensors();fillPins();fillFilt();
   slidersPaint();renderPlanInfo();renderPresets();
   MCACHE.key='';if(TAB==='coil')coilRecalc();
 }

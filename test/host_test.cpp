@@ -11,6 +11,7 @@
 #include "../ghupdate.h"
 #include "../netprobe.h"
 #include "../batt.h"
+#include "../link.h"
 #include "../safety.h"
 #include "../sclock.h"
 #include <cmath>
@@ -236,6 +237,66 @@ static void testBatt() {
   CHECK(near(mg::battAmpsFromSlope(perSec, 1100.f), 1.1f, 1e-3));   // full pack in one hour = 1.1 A
   CHECK(mg::battAmpsFromSlope(0.f, 1100.f) == 0.f);
   CHECK(mg::battAmpsFromSlope(perSec, 0.f) == 0.f);
+}
+
+static void testLink() {
+  // a sealed frame validates; one bit anywhere in it does not
+  mg::LinkTelem t = {};
+  t.flags = mg::LF_COIL_T | mg::LF_FET_T;
+  t.tCoilF = 101.5f; t.tFetF = 128.25f; t.upMs = 5000;
+  mg::linkSeal(t, mg::LINK_TELEM, 42);
+  CHECK(mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_TELEM));
+  CHECK(!mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_STATE));     // right frame, wrong kind
+  CHECK(!mg::linkOk<mg::LinkTelem>(&t, (int)sizeof t - 1, mg::LINK_TELEM));
+  CHECK(!mg::linkOk<mg::LinkTelem>(nullptr, sizeof t, mg::LINK_TELEM));
+  for (size_t i = 0; i < sizeof t; i++) {                              // every byte is covered
+    ((uint8_t*)&t)[i] ^= 0x01;
+    CHECK(!mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_TELEM));
+    ((uint8_t*)&t)[i] ^= 0x01;
+  }
+  CHECK(mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_TELEM));      // and it still passes after
+
+  // a frame from a newer protocol is refused rather than misread
+  t.h.ver = mg::LINK_VER + 1;
+  t.crc = mg::linkCrc((const uint8_t*)&t, sizeof t - sizeof(uint16_t));
+  CHECK(!mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_TELEM));
+
+  mg::LinkState st = {};
+  st.state = 1; st.stage = 0; st.hz = 10.f; st.pwUs = 100.f; st.total = 1800.f;
+  mg::linkSeal(st, mg::LINK_STATE, 7);
+  CHECK(mg::linkOk<mg::LinkState>(&st, sizeof st, mg::LINK_STATE));
+  CHECK(!mg::linkOk<mg::LinkState>(&st, sizeof st, mg::LINK_TELEM));
+
+  // ---- freshness: silence is not consent ----
+  mg::LinkWatch w;
+  CHECK(!w.up && !w.ever);
+  w.step(1000, 1500);
+  CHECK(!w.up);                                   // never heard from: down, not "fine"
+  CHECK(w.ageMs(1000) == 0xFFFFFFFFu);
+
+  CHECK(w.onFrame(1000, 1, 100));
+  w.step(1000, 1500);
+  CHECK(w.up && w.ever && w.lost == 0);
+  w.step(2400, 1500);
+  CHECK(w.up);                                    // inside the deadline
+  w.step(2600, 1500);
+  CHECK(!w.up);                                   // past it: the link is down
+
+  // gaps are counted, duplicates and stragglers are dropped
+  mg::LinkWatch g;
+  CHECK(g.onFrame(0, 10, 1000));
+  CHECK(!g.onFrame(10, 10, 1000));                // duplicate
+  CHECK(!g.onFrame(20, 9, 1000));                 // older than one already seen
+  CHECK(g.onFrame(30, 13, 1030));
+  CHECK(g.lost == 2);                             // 11 and 12 never arrived
+  CHECK(!g.restarted);
+
+  // a probe that restarts resets the history rather than reporting a huge loss
+  CHECK(g.onFrame(40, 1, 5));
+  CHECK(g.restarted);
+  CHECK(g.lost == 0);
+  CHECK(g.onFrame(50, 2, 15));
+  CHECK(!g.restarted);
 }
 
 static void testConfig() {
@@ -685,6 +746,7 @@ int main() {
   testEngine();
   testSamePlan();
   testBatt();
+  testLink();
   testConfig();
   testFilt();
   testBand();

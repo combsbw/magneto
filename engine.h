@@ -165,7 +165,8 @@ inline const char* stateName(State s) {
 }
 
 // Why the engine tripped (safety aborts). The number is also flashed on the status LED.
-enum TripCode : uint8_t { TR_NONE = 0, TR_COIL_TEMP = 1, TR_FET_TEMP = 2, TR_COIL_RATE = 3, TR_FET_RATE = 4, TR_STUCK = 5, TR_PROBE = 6 };
+enum TripCode : uint8_t { TR_NONE = 0, TR_COIL_TEMP = 1, TR_FET_TEMP = 2, TR_COIL_RATE = 3,
+                         TR_FET_RATE = 4, TR_STUCK = 5, TR_PROBE = 6, TR_LINK = 7 };
 
 struct Engine {
   State state = ST_IDLE;

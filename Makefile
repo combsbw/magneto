@@ -13,10 +13,13 @@
 SKETCH     := magneto
 CORE       := esp32:esp32
 CORE_VER   := 2.0.17
-# Generic ESP32-S3 module with "USB CDC On Boot" enabled. The default partition scheme already has
-# two app slots, which OTA needs. Add PSRAM=opi (or qspi) if your module has PSRAM - the firmware
-# uses it for longer scope history when present and falls back cleanly when not.
-FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc
+# Generic ESP32-S3 module with "USB CDC On Boot" enabled. Add PSRAM=opi (or qspi) if your module
+# has PSRAM - the firmware uses it for longer scope history when present, and falls back when not.
+# PartitionScheme=min_spiffs: 1.9 MB per app slot instead of 1.25 MB, OTA kept, and it fits a 4 MB
+# module as well as an 8 MB one. nvs stays at 0x9000 so saved settings survive the change; the
+# filesystem partition moves and shrinks to 128 kB, so saved setups are lost once (presets are
+# capped at 32 kB, so it stays ample). A partition change needs a USB flash - OTA cannot move it.
+FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc,PartitionScheme=min_spiffs
 ESP32_URL  := https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
 CLI        ?= arduino-cli

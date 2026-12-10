@@ -58,6 +58,7 @@
 #include "netprobe.h"
 #include "ghupdate.h"
 #include "batt.h"
+#include "linkradio.h"
 #include "safety.h"
 
 #define FW_VERSION "0.3.0"
@@ -117,6 +118,13 @@ static SenseSnap snapCache;
 static mg::BattTrend batTrend;
 static float batPackV = NAN, batSoc = NAN, batAmps = 0.f, batSecs = -1.f;
 static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any projection is offered
+
+// ---- the measurement probe, over ESP-NOW -------------------------------------------------------
+// The probe owns the thermistors now, so its telemetry is a safety input and its silence is a
+// fault. Readings are only believed while the link is up AND the probe says the channel is real.
+static mg::LinkTelem rxTelem;
+static bool rxHave = false;
+static uint32_t linkSeq = 0;
 static mg::SafetyGate safeGate;          // thermal trips, debounced against one bad window              // refreshed each loop pass for safety checks and the LEDs
 
 // Safari opens spare connections and sends nothing; drop a silent one when another is waiting.
@@ -260,6 +268,7 @@ static int stateJson(char* buf, size_t cap) {
     "\"hz\":%.1f,\"pw\":%.0f,\"duty\":%.5f,\"trip\":%d,\"rev\":%lu,\"ota\":%d,\"up\":%lu,\"net\":\"%s\",\"fail\":%d,"
     "\"rst\":\"%s\",\"bo\":%lu,\"heap\":%lu,\"rssi\":%d,\"ps\":%d,\"fftn\":%d,"
     "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,"
+    "\"lk\":%d,\"lkp\":%d,\"lkage\":%lu,\"lkch\":%d,\"lklost\":%lu,\"lkt\":%.1f,\"lkf\":%.1f,\"lkflg\":%u,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
     "\"ba0\":%.2f,\"ba1\":%.2f,\"brms\":%.2f,\"ss\":%.1f,\"f\":%.2f,\"fa\":%.2f,\"snr\":%.1f,"
     "\"z0\":%d,\"z1\":%d,\"zb\":%d,\"zf\":%d,\"zq\":%lu,\"clk\":%d,\"clip\":%d,\"fs\":%.0f,"
@@ -272,6 +281,11 @@ static int stateJson(char* buf, size_t cap) {
     sensePsram() ? 1 : 0, senseFftPoints(),
     (cfg.bat.on && snapCache.batOk) ? 1 : 0, isnan(batPackV) ? 0.0 : batPackV,
     isnan(batSoc) ? 0.0 : batSoc, batAmps, batSecs,
+    (cfg.link.on && linkWatch().up) ? 1 : 0, linkPaired() ? 1 : 0,
+    (unsigned long)(linkWatch().ever ? linkWatch().ageMs(millis()) : 0), linkChannel(),
+    (unsigned long)linkWatch().lost,
+    rxHave ? rxTelem.tCoilF : 0.f, rxHave ? rxTelem.tFetF : 0.f,
+    (unsigned)(rxHave ? rxTelem.flags : 0),
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
     s.bAvg0, s.bAvg1, s.bRms0, s.statSec, s.pkHz, s.pkAmp, s.pkSnr,
     s.zeroed0 ? 1 : 0, s.zeroed1 ? 1 : 0, (int)s.zBusy, (int)s.zFail, (unsigned long)s.zSeq, s.clk ? 1 : 0,
@@ -304,6 +318,11 @@ static const char* runCmd(const char* cmd, float argHz, float argPw, int argCh, 
   lastApiMs = millis();
   // Sensor commands first, outside the engine lock: a clear waits (briefly) for the sampler to have
   // done it, so the reply carries the cleared numbers rather than a snapshot from before the tap.
+  if (!strcmp(cmd, "linkforget")) {
+    if (eng.running()) return "run";        // never change the safety source under a live coil
+    linkForget();
+    return nullptr;
+  }
   if (!strcmp(cmd, "zero")) { senseZero(argCh); return nullptr; }
   if (!strcmp(cmd, "zeroclear")) { senseZeroClear(argCh); return nullptr; }
   if (!strcmp(cmd, "clear")) {
@@ -1129,18 +1148,70 @@ static void safetyAndDrive() {
   safeAt = ms;
   senseCopy(snapCache);
   batUpdate(snapCache, ms);          // before the early returns below: the gauge runs at idle too
+  if (cfg.link.on) {
+    linkWatchStep(ms, (uint32_t)(cfg.link.lostSec * 1000.f));
+    if (linkTakeTelem(rxTelem)) rxHave = true;
+    if (linkWatch().restarted) rxHave = false;   // its rate history restarted with it
+    // tell the probe what the coil is doing, so it can label what it records
+    static uint32_t txAt = 0;
+    if ((uint32_t)(ms - txAt) >= 500) {
+      txAt = ms;
+      mg::LinkState st = {};
+      int64_t now = esp_timer_get_time();
+      LOCK();
+      st.state = (uint8_t)eng.state;
+      double el = eng.elapsed(now);
+      int wi = eng.windowAt(el);
+      st.stage = wi >= 0 ? (uint8_t)eng.win[wi].stage : 0xFF;
+      st.elapsed = (float)el;
+      st.total = (float)eng.total;
+      UNLOCK();
+      st.hz = drvHz;
+      st.pwUs = drvPw;
+      mg::linkSeal(st, mg::LINK_STATE, ++linkSeq);
+      linkSendState(st);
+    }
+  }
   magWatch(snapCache, ms);
   LOCK();
   bool running = eng.state == mg::ST_RUN;
   UNLOCK();
   if (!cfg.safe.on || !running) { safeGate.reset(); return; }
   const SenseSnap& s = snapCache;
-  mg::SafetyIn in{s.okC, s.okF, s.tC, s.tF, s.dtdtC, s.dtdtF};
+
+  // A required link that has gone quiet is not a probe reading "safe" - it is no reading at all,
+  // and the coil has to stop. This is deliberately checked before the thermal gate, so the page
+  // can say "the probe stopped answering" rather than blaming a temperature nobody measured.
+  if (cfg.link.on && cfg.link.required && !linkWatch().up) {
+    Serial.println("safety: the measurement probe went quiet");
+    safeGate.reset();
+    tripTo(mg::TR_LINK);
+    return;
+  }
+
+  // Temperatures come from whichever sources are real: the probe's when the link is up, this
+  // board's own if any are still fitted. Both are held to the same limits, and the hotter of the
+  // two wins, so adding a source can only ever make the gate stricter.
+  const bool remote = cfg.link.on && linkWatch().up && rxHave;
+  const bool rC = remote && (rxTelem.flags & mg::LF_COIL_T);
+  const bool rF = remote && (rxTelem.flags & mg::LF_FET_T);
+  mg::SafetyIn in{s.okC || rC, s.okF || rF, s.tC, s.tF, s.dtdtC, s.dtdtF};
+  if (rC) {
+    in.tC = s.okC ? fmaxf(s.tC, rxTelem.tCoilF) : rxTelem.tCoilF;
+    const float rr = (rxTelem.flags & mg::LF_COIL_R) ? rxTelem.dtdtCoilF : 0.f;
+    in.dtdtC = s.okC ? fmaxf(s.dtdtC, rr) : rr;
+  }
+  if (rF) {
+    in.tF = s.okF ? fmaxf(s.tF, rxTelem.tFetF) : rxTelem.tFetF;
+    const float rr = (rxTelem.flags & mg::LF_FET_R) ? rxTelem.dtdtFetF : 0.f;
+    in.dtdtF = s.okF ? fmaxf(s.dtdtF, rr) : rr;
+  }
   mg::SafetyLim lim{cfg.safe.coilMaxF, cfg.safe.fetMaxF, cfg.safe.coilRateF, cfg.safe.fetRateF, cfg.safe.needProbe};
   mg::TripCode tc = safeGate.step(in, lim, dtSafe);
   if (tc != mg::TR_NONE) {
-    Serial.printf("safety: trip %d  coil %.1fF ok%d %.1fF/min  fet %.1fF ok%d %.1fF/min\n", (int)tc,
-                  s.tC, s.okC ? 1 : 0, s.dtdtC, s.tF, s.okF ? 1 : 0, s.dtdtF);
+    Serial.printf("safety: trip %d  coil %.1fF ok%d %.1fF/min  fet %.1fF ok%d %.1fF/min  (probe %s)\n",
+                  (int)tc, in.tC, in.okC ? 1 : 0, in.dtdtC, in.tF, in.okF ? 1 : 0, in.dtdtF,
+                  remote ? "up" : "down");
     safeGate.reset();
     tripTo(tc);
   }
@@ -1218,6 +1289,7 @@ void setup() {
   }
   if (!radioSta) startAp();
   else if (MDNS.begin(HOST_NAME)) MDNS.addService("http", "tcp", 80);
+  if (cfg.link.on) linkBegin(LINK_ROLE_CONTROL);   // after Wi-Fi: ESP-NOW uses its channel
   mdnsPokeAt = millis() + MDNS_POKE_MS;
   applySense();
 
