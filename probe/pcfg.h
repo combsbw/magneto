@@ -88,6 +88,15 @@ struct MuseUi {
   char preset[8];
 };
 
+// Pulse arrival time. pathM is the heart-to-sensor distance along the arteries, which nobody can
+// measure directly - a surface measurement is the usual proxy and the dominant error in the
+// absolute velocity. pepMs is the assumed pre-ejection period used to estimate the vascular part
+// alone; it is an assumption, and the page shows the number that rests on it beside the one that
+// does not.
+struct PttUi {
+  float pathM, pepMs;
+};
+
 struct ProbeCfg {
   ProbePins pins;
   PickupUi pk;
@@ -96,6 +105,7 @@ struct ProbeCfg {
   MaxUi max;
   StrapUi strap;
   MuseUi muse;
+  PttUi ptt;
 
   void setDefaults() {
     pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1, -1, -1};
@@ -105,6 +115,7 @@ struct ProbeCfg {
     max = MaxUi{false, true, 100.f, 6.4f, 3, 1, 2};
     strap = StrapUi{false, ""};
     muse = MuseUi{false, true, "", "21"};
+    ptt = PttUi{0.f, 90.f};
   }
 
   // The DSP's view of the same numbers (pickup.h works in m^2 and in coil volts).
@@ -247,6 +258,13 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "name") && isStr && str) pcfgCopyStr(c.strap.name, sizeof c.strap.name, str);
     return;
   }
+  if (!strncmp(path, "ptt.", 4)) {
+    if (isStr) return;
+    const char* k = path + 4;
+    if (!strcmp(k, "path")) c.ptt.pathM = pClampF(num, 0.f, 3.f);
+    else if (!strcmp(k, "pep")) c.ptt.pepMs = pClampF(num, 0.f, 200.f);
+    return;
+  }
   if (!strncmp(path, "muse.", 5)) {
     const char* k = path + 5;
     if (!strcmp(k, "on")) { if (!isStr) c.muse.on = num != 0; }
@@ -314,6 +332,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     "\"max\":{\"on\":%s,\"auto\":%s,\"sps\":%.0f,\"led\":%.2f,\"pw\":%u,\"range\":%u,\"avg\":%u},"
     "\"strap\":{\"on\":%s,\"name\":\"%s\"},"
     "\"muse\":{\"on\":%s,\"ppg\":%s,\"name\":\"%s\",\"preset\":\"%s\"},"
+    "\"ptt\":{\"path\":%.3f,\"pep\":%.0f},"
     "\"qmc\":{\"on\":%s,\"mode\":%u,\"odr\":%u,\"rng\":%u}}",
     c.pins.hallC, c.pins.hallP, c.pins.thC, c.pins.thF, c.pins.pickup, c.pins.exc,
     c.pins.sda, c.pins.scl, c.pins.aSck, c.pins.aMiso, c.pins.aMosi, c.pins.aCs, c.pins.aDrdy,
@@ -326,6 +345,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     (unsigned)c.max.pw, (unsigned)c.max.range, (unsigned)c.max.avg,
     c.strap.on ? "true" : "false", c.strap.name,
     c.muse.on ? "true" : "false", c.muse.ppg ? "true" : "false", c.muse.name, c.muse.preset,
+    c.ptt.pathM, c.ptt.pepMs,
     c.qmc.on ? "true" : "false", (unsigned)c.qmc.mode, (unsigned)c.qmc.odr, (unsigned)c.qmc.rng);
 }
 

@@ -8,6 +8,7 @@
 #include "beat.h"
 #include "max3010x.h"
 #include "ppg.h"
+#include "pttlink.h"
 
 // Its own I2C peripheral rather than sharing the magnetometer's. The ESP32-S3 has two, the two
 // parts are on separate breakouts anyway, and two FreeRTOS tasks on one TwoWire would need a lock
@@ -115,6 +116,11 @@ static int drainFifo() {
 
   uint8_t buf[16 * 6];
   if (!rd(mg::MAXR_FIFO_DATA, buf, (size_t)n * 6)) return -1;
+  // These samples sat in the FIFO. Timestamping them all as "now" would put a batch of them at
+  // the same instant and smear the pulse foot by the whole drain interval, so each is back-dated
+  // by its position - the newest is now, the one before it one sample period earlier.
+  const int64_t nowUs = esp_timer_get_time();
+  const int64_t stepUs = sSps > 0.f ? (int64_t)(1e6f / sSps) : 0;
   for (int i = 0; i < n; i++) {
     const uint8_t* p = buf + i * 6;
     const uint32_t red = mg::maxFifoSample(p[0], p[1], p[2]);   // LED1 first, then LED2
@@ -122,7 +128,9 @@ static int drainFifo() {
     if (mg::maxRailed(red) || mg::maxRailed(ir)) { sRailed = true; sRailAt = millis(); }
     sRed.push((float)red);
     sIr.push((float)ir);
-    if (sBeat.push(sIr.ac())) sBeats++;
+    const bool beat = sBeat.push(sIr.ac());
+    if (beat) sBeats++;
+    pttOnPpg(sIr.ac(), nowUs - (int64_t)(n - 1 - i) * stepUs, beat);
     sRing[sRingW % RING_N] = sIr.ac();
     sRingW = sRingW + 1;
     portENTER_CRITICAL(&sMux);

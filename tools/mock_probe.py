@@ -18,6 +18,7 @@ CFG = {
     "max": {"on": True, "auto": True, "sps": 100, "led": 6.4, "pw": 3, "range": 1, "avg": 2},
     "strap": {"on": True, "name": "Polar H10"},
     "muse": {"on": True, "ppg": True, "name": "", "preset": "21"},
+    "ptt": {"path": 0.62, "pep": 90},
     "qmc": {"on": True, "mode": 3, "odr": 3, "rng": 2},
 }
 REV = [3]
@@ -77,6 +78,9 @@ def state():
           {"n": "AUX",  "q": 2, "qt": "flat",   "rms": 0.4,  "rail": 0.0,  "pk": 1.0,
            "at": 0.0, "ba": 0.0, "drop": 0,  "rel": [0.20, 0.20, 0.20, 0.20, 0.20]}
         ],
+        "ptOk": 1, "ptEcg": 1, "ptPpg": 1, "ptPat": 218.4, "ptSd": 4.1, "ptN": 48,
+        "ptPaired": 310, "ptLost": 6, "ptPath": CFG["ptt"]["path"], "ptPep": CFG["ptt"]["pep"],
+        "ptPwvPat": 2.84, "ptPtt": 128.4, "ptPwv": 4.83,
         "feHp": 0.0339, "feDiff": 2947, "feCm": 58946, "vcmLo": 0.905, "vcmHi": 3.02, "vcmOk": 1,
     }
 
@@ -127,6 +131,11 @@ class H(BaseHTTPRequestHandler):
                 v += 80 * math.exp(-(((ph - 0.22) / 0.06) ** 2))
                 out.append(round(v, 2))
             return self._json({"fs": fs, "n": n, "a": out})
+        if u.path == "/api/ptt":
+            n = 48
+            out = [round(218.4 + 4.0 * math.sin(i / 5.0) + (2.0 if i % 7 == 0 else 0), 1)
+                   for i in range(n)]
+            return self._json({"n": n, "a": out})
         if u.path == "/api/eeg":
             ch = int(parse_qs(u.query).get("ch", ["0"])[0])
             n = 512

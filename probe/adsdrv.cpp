@@ -7,6 +7,7 @@
 
 #include "beat.h"
 #include "filt.h"
+#include "pttlink.h"
 
 // SPI mode 1 for both parts (CPOL = 0, CPHA = 1). 2 MHz is well inside what either will take and
 // leaves the signal integrity of a hand-wired header alone.
@@ -256,7 +257,12 @@ static void adsTask(void*) {
       if (x < sPkLo) sPkLo = x;
       sSq += (double)x * (double)x;
       sStatN++;
-      if (sBeat.push(x)) sBeats++;
+      if (sBeat.push(x)) {
+        sBeats++;
+        // The other half of pulse arrival time. Only the cardiac preset produces R waves; an EMG
+        // burst detected as a "beat" would pair with a pulse and give a number out of nothing.
+        if (sCfg.kind == mg::BIO_ECG) pttOnEcgBeat(esp_timer_get_time());
+      }
     } else {
       // Nothing from DRDY for a while is the chip gone, not the chip quiet.
       if ((uint32_t)(millis() - lastSample) > 2000) {

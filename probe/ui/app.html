@@ -466,6 +466,15 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="muNote"></div>
   </div>
 
+  <div class="card hide" id="ptCard">
+    <h2>Pulse arrival time <span class="sp"></span><span class="small mut mono" id="ptSrc"></span></h2>
+    <div class="tiles" id="ptTiles"></div>
+    <div class="note warn hide mt8" id="ptWarn"></div>
+    <div class="ch h160 mt8"><canvas id="chPtt"></canvas><div class="cap" id="ptCap"></div></div>
+    <div class="chips mt8"><button class="chip" id="ptClr">Clear the pairings</button></div>
+    <div class="note small mt8" id="ptNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -556,6 +565,16 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8">Any device implementing the standard Heart Rate service works; the
       name is a substring, for when more than one is in the room. Bluetooth stays switched off
       until this is enabled - it costs RAM the measurement side would rather have.</div>
+  </div>
+
+  <div class="card">
+    <h2>Pulse arrival time</h2>
+    <div class="fields" id="ptFields"></div>
+    <div class="note small mt8">Needs the ECG front end and the pulse oximeter, both on this board:
+      the two ends have to be timestamped against the same clock to a few milliseconds, and the whole
+      quantity is only 150-300 ms. A Bluetooth strap cannot stand in - it reports interval
+      <i>lengths</i>, not arrival times, across a radio link whose latency is larger than the
+      differences being looked for.</div>
   </div>
 
   <div class="card">
@@ -731,7 +750,7 @@ const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
 
 let ST=null,fails=0;
 const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,
-  bio:null,ox:null,rr:null,eeg:null};
+  bio:null,ox:null,rr:null,eeg:null,ptt:null};
 function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
@@ -816,6 +835,11 @@ function buildSettings(){
     '<option value="1">on</option></select></div>'+
     '<div><label>Match this name</label><input class="txt" type="text" maxlength="23" data-st="name">'+
     '<div class="u">substring, blank = the first one found</div></div>';
+  $('#ptFields').innerHTML=
+    '<div><label>Heart to sensor</label><input class="num" type="number" step="0.01" min="0" max="3" data-pt="path">'+
+    '<div class="u">metres along the arteries</div></div>'+
+    '<div><label>Assumed pre-ejection</label><input class="num" type="number" step="5" min="0" max="200" data-pt="pep">'+
+    '<div class="u">ms, for the estimate only</div></div>';
   $('#muFields').innerHTML=
     '<div><label>Muse headband</label><select class="txt" data-mu="on"><option value="0">off</option>'+
     '<option value="1">on</option></select></div>'+
@@ -874,6 +898,10 @@ function buildSettings(){
   $('#stFields').addEventListener('input',e=>{
     const el=e.target.closest('input[data-st]');if(!el)return;
     CFG.strap.name=el.value;cfgTouch();});
+  $('#ptFields').addEventListener('input',e=>{
+    const el=e.target.closest('input[data-pt]');if(!el)return;
+    const v=Number(el.value);if(!Number.isFinite(v))return;
+    CFG.ptt[el.dataset.pt==='path'?'path':'pep']=v;cfgTouch();});
   $('#muFields').addEventListener('change',e=>{
     const el=e.target.closest('select[data-mu]');if(!el)return;
     CFG.muse[el.dataset.mu]=el.value==='1';cfgTouch();});
@@ -907,6 +935,9 @@ function fillSettings(){
   $$('[data-st]').forEach(el=>{
     if(el===document.activeElement)return;
     el.value=el.dataset.st==='on'?(CFG.strap.on?'1':'0'):(CFG.strap.name||'');});
+  $$('[data-pt]').forEach(el=>{
+    if(el===document.activeElement)return;
+    el.value=CFG.ptt[el.dataset.pt==='path'?'path':'pep'];});
   $$('[data-mu]').forEach(el=>{
     if(el===document.activeElement)return;
     const k=el.dataset.mu,v=CFG.muse[k];
@@ -1336,6 +1367,60 @@ function eegDraw(){
   $('#eegCap').textContent=nm+' · µV · '+fmt(r.fs,0)+' /s';
 }
 
+function renderPtt(){
+  const s=ST,card=$('#ptCard');
+  if(!s){card.classList.add('hide');return;}
+  // Only worth showing when both ends exist: the whole measurement is the pairing.
+  const possible=!!(s.adChip&&Number(s.adKind)===1)||!!s.ptEcg||!!s.ptPpg;
+  card.classList.toggle('hide',!possible);
+  if(!possible)return;
+  const ok=!!s.ptOk;
+  $('#ptSrc').textContent=ok?'paired':((s.ptEcg&&s.ptPpg)?'pairing':'waiting for both ends');
+  $('#ptSrc').style.color=ok?'':'var(--mut)';
+
+  const t=[
+    tileHtml('PAT',ok?fmt(s.ptPat,1):'—','ms',ok?('&plusmn;'+fmt(s.ptSd,1)+' ms'):'R wave to pulse foot'),
+    tileHtml('Pairs',String(s.ptN||0),'kept',s.ptLost?(s.ptLost+' beats unpaired'):'')];
+  if(ok&&s.ptPath>0){
+    t.push(tileHtml('PWV from PAT',fmt(s.ptPwvPat,2),'m/s','conservative: PEP included'));
+    t.push(tileHtml('PTT estimate',fmt(s.ptPtt,1),'ms','PAT &minus; '+fmt(s.ptPep,0)+' ms assumed PEP'));
+    t.push(tileHtml('PWV from PTT',fmt(s.ptPwv,2),'m/s','rests on that assumption'));
+  }else if(ok){
+    t.push(tileHtml('Velocity','—','','enter a path length in Settings'));
+  }
+  $('#ptTiles').innerHTML=t.join('');
+
+  const w=$('#ptWarn');
+  let warn='';
+  if(!s.ptEcg&&!s.ptPpg)warn='<b>Neither end is running.</b> This needs the ECG front end set to '+
+    'cardiac <i>and</i> the pulse oximeter, both on this board.';
+  else if(!s.ptEcg)warn='<b>No R waves.</b> The ECG front end has to be fitted and set to cardiac - '+
+    'a muscle or EEG preset produces detections that are not heartbeats.';
+  else if(!s.ptPpg)warn='<b>No pulse.</b> The oximeter is not reporting - put a finger on it.';
+  else if(!ok&&s.ptN>=5)warn='<b>The pairings are not consistent.</b> Beat-to-beat arrival time '+
+    'moves by a few milliseconds; a spread of '+fmt(s.ptSd,0)+' ms over '+s.ptN+' pairs means beats '+
+    'are being matched to the wrong pulses, not that the arteries are doing something interesting.';
+  w.innerHTML=warn;
+  w.classList.toggle('hide',!warn);
+
+  $('#ptNote').innerHTML='<b>This is pulse ARRIVAL time, not transit time.</b> PAT = PEP + PTT, '+
+    'where the pre-ejection period is the delay between the R wave and the aortic valve opening - '+
+    '50 to 120 ms, a large fraction of the total, and it moves with contractility independently of '+
+    'anything vascular. A true PTT needs a <i>mechanical</i> proximal reference, not an electrical '+
+    'one. The marker at the far end is the <b>foot</b> of the upstroke (the maximum of the second '+
+    'derivative), not the peak, because the systolic rise time varies on its own. And the path '+
+    'length is a surface guess at an arterial route, which dominates the error in any absolute '+
+    'velocity - so what is worth watching here is how these numbers <i>change</i>.';
+}
+
+function pttDraw(){
+  const r=SCOPE.ptt;const cv=$('#chPtt');
+  if(!r||!r.n){drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
+    $('#ptCap').textContent='no pairings yet';return;}
+  drawChart(cv,{n:r.n,series:[{ys:r.a,color:cssVar('--acc2'),width:1.6,dots:r.n<40}],x0:1,x1:r.n,xu:''});
+  $('#ptCap').textContent='PAT, ms · '+r.n+' pairs · a flat trace is a measurement, a scattered one is not';
+}
+
 function renderPick(){
   const s=ST,card=$('#pickCard');
   if(!s){card.classList.add('hide');return;}
@@ -1489,6 +1574,7 @@ $('#bioClr').onclick=()=>cmd('adclear');
 $('#oxClr').onclick=()=>cmd('oxclear');
 $('#stClr').onclick=()=>cmd('stclear');
 $('#muClr').onclick=()=>cmd('muclear');
+$('#ptClr').onclick=()=>cmd('ptclear');
 $('#muChSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
   MUCH=Number(b.dataset.ch);
   $$('#muChSel button').forEach(x=>x.classList.toggle('on',x===b));
@@ -1527,7 +1613,7 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();renderStrap();renderMuse();
+  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();renderStrap();renderMuse();renderPtt();
   // The front end's own trace, only while its card is on screen.
   if(ST&&ST.adChip&&TAB==='live'){
     const r=await apiQuiet('/api/bio');
@@ -1549,6 +1635,11 @@ async function tick(){
     if(r)SCOPE.eeg=r;
     eegDraw();
   }
+  if(ST&&(ST.ptEcg||ST.ptPpg)&&TAB==='live'){
+    const r=await apiQuiet('/api/ptt');
+    if(r)SCOPE.ptt=r;
+    pttDraw();
+  }
   if(ST){
     const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
     if(act==='pull')await cfgPull();
@@ -1568,7 +1659,7 @@ async function tick(){
 }
 addEventListener('resize',debounce(()=>{
   if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
-  if(TAB==='live'){bioDraw();oxDraw();rrDraw();eegDraw();}},200));
+  if(TAB==='live'){bioDraw();oxDraw();rrDraw();eegDraw();pttDraw();}},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
 $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));

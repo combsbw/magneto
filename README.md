@@ -390,6 +390,40 @@ because an absolute floor conflates two opposite situations: a band with no powe
 ratio enormous, not zero, and returning zero would read as "there is no alpha" when the truth is
 "there is no theta".
 
+### Pulse arrival time, and three things it is not
+
+`probe/ptt.h` pairs each R wave from the local ECG front end with the foot of the pulse that
+followed it at the local oximeter. Three things have to be said plainly, because the literature
+routinely conflates them:
+
+1. **R-wave-to-pulse is not PTT.** It is pulse *arrival* time, and
+
+   > PAT = PEP + PTT
+
+   where PEP is the pre-ejection period - the delay between the R wave and the aortic valve
+   actually opening. PEP is 50-120 ms, a large fraction of the total, and it moves with
+   contractility independently of anything vascular. A true PTT needs a *mechanical* proximal
+   reference, not an electrical one. So this reports PAT, labelled PAT, with the PEP-subtracted
+   estimate shown beside it and its assumption stated - never instead of it.
+
+2. **The marker matters.** Measuring to the pulse *peak* folds in the systolic rise time, which
+   varies on its own. The standard marker is the **foot** of the upstroke, found as the maximum of
+   the second derivative, and that is what is used.
+
+3. **Only one pair of instruments on this board can do it.** Both ends must be timestamped against
+   the same clock to a few milliseconds, because the whole quantity is 150-300 ms. The local ECG
+   front end and the local oximeter qualify. **A Bluetooth chest strap does not**: it reports
+   interval *lengths*, not arrival times, across a radio link whose latency is tens of milliseconds
+   and varies - larger than the differences being looked for. The strap is the better instrument
+   for HRV and the wrong one for this, and the page says so rather than producing a number.
+
+The oximeter's FIFO is drained in batches, so each sample is back-dated by its position in the
+batch; timestamping a whole batch as "now" would smear the foot by the entire drain interval. The
+path length is a surface guess at an arterial route and dominates the error in any absolute
+velocity, which is why the page says what is worth watching is how the numbers **change**. A run of
+pairings whose scatter exceeds a tenth of their own length is mispairing, not physiology, and is
+reported as such instead of as a confident mean.
+
 ### One radio, two devices
 
 `probe/ble.cpp` exists because NimBLE has **one scanner**. Two drivers each calling `start()` on it

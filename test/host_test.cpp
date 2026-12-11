@@ -22,6 +22,7 @@
 #include "../probe/hrv.h"
 #include "../probe/muse.h"
 #include "../probe/eeg.h"
+#include "../probe/ptt.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -1039,6 +1040,104 @@ static void testEeg() {
   CHECK(strcmp(mg::eegQualityName(mg::EEG_FLAT), "flat") == 0);
 }
 
+static void testPtt() {
+  const float fs = 100.f;
+
+  // ---- finding the foot ----
+  // A pulse that is flat, then rises, then falls back. The foot is where it stops being flat -
+  // measuring to the PEAK instead would fold in the systolic rise time, which varies on its own.
+  // Streamed, and asked at the moment a beat detector would fire: just after the systolic peak.
+  // The look-back window reaches behind that, not behind "whenever we happen to ask" - calling it
+  // a second later finds nothing, which is a property of the method, not a bug in it.
+  mg::PulseFoot pf;
+  pf.configure(fs);
+  const double footAtUs = 500000.0;          // the upstroke starts half a second in
+  double peakUs = 0;
+  float peakV = -1e30f;
+  for (int i = 0; i <= 62; i++) {            // up to ~120 ms past the peak of this pulse
+    const double tUs = i * (1e6 / fs);
+    const double since = (tUs - footAtUs) / 1e6;
+    float v = 0.f;
+    if (since > 0) v = (float)(100.0 * since * exp(-since / 0.09));   // rise then decay
+    if (v > peakV) { peakV = v; peakUs = tUs; }
+    pf.push(v, tUs);
+  }
+  CHECK(peakUs > footAtUs);                  // the detector fires after the foot, never before
+  const double foundUs = pf.findFoot();
+  CHECK(foundUs > 0.0);
+  // Within a couple of samples of the true foot. At 100 S/s that is 20 ms, which is the resolution
+  // the sample rate allows - and is itself a reason the oximeter is run fast for this.
+  CHECK(fabs(foundUs - footAtUs) < 2.5 * (1e6 / fs));
+  // Not enough history is not a foot at time zero.
+  mg::PulseFoot empty;
+  empty.configure(fs);
+  empty.push(1.f, 0.0);
+  CHECK(empty.findFoot() == 0.0);
+
+  // ---- pairing ----
+  mg::PttTracker pt;
+  pt.configure(100.f, 400.f);
+  const double trueMs = 220.0;
+  for (int k = 0; k < 20; k++) {
+    const double r = k * 900000.0;                       // a beat every 900 ms
+    pt.onBeat(r);
+    CHECK(pt.onFoot(r + trueMs * 1000.0) > 0.f);
+  }
+  CHECK(pt.n == 20 && pt.paired == 20 && pt.unpaired == 0);
+  CHECK(near(pt.mean(), trueMs, 0.01));
+  CHECK(pt.sd() < 0.01f);
+  CHECK(pt.confident());
+  CHECK(near(pt.last(), trueMs, 0.01));
+
+  // A foot too soon or too late is not this beat's pulse. The R wave stays waiting rather than
+  // being spent on it - pairing a beat with the NEXT beat's pulse gives a plausible, wrong number.
+  mg::PttTracker odd;
+  odd.configure(100.f, 400.f);
+  odd.onBeat(0.0);
+  CHECK(odd.onFoot(30000.0) == 0.f);                     // 30 ms: too soon
+  CHECK(odd.onFoot(900000.0) == 0.f);                    // 900 ms: the next beat's pulse
+  CHECK(odd.haveR);                                      // still waiting for its own
+  CHECK(odd.onFoot(200000.0) > 0.f);                     // ... and here it is
+  CHECK(odd.n == 1);
+
+  // Two R waves with no pulse between them: the first never found one.
+  mg::PttTracker miss;
+  miss.configure(100.f, 400.f);
+  miss.onBeat(0.0);
+  miss.onBeat(900000.0);
+  CHECK(miss.unpaired == 1);
+
+  // ---- confidence ----
+  // Beat-to-beat PAT moves by a few milliseconds. Scatter a tenth of its own length is mispairing,
+  // and a confident-looking mean over mispaired intervals is the failure worth catching.
+  mg::PttTracker noisy;
+  noisy.configure(100.f, 400.f);
+  for (int k = 0; k < 20; k++) {
+    const double r = k * 900000.0;
+    noisy.onBeat(r);
+    noisy.onFoot(r + ((k & 1) ? 150000.0 : 330000.0));
+  }
+  CHECK(noisy.n == 20);
+  CHECK(!noisy.confident());
+  mg::PttTracker few;
+  few.configure(100.f, 400.f);
+  few.onBeat(0.0);
+  few.onFoot(200000.0);
+  CHECK(!few.confident());                               // one pair is not a measurement
+
+  // ---- velocity, and the thing it is not ----
+  // 0.5 m of path in 220 ms is 2.3 m/s.
+  CHECK(near(mg::pttVelocity(0.5f, 220.f), 0.5 / 0.220, 0.01));
+  CHECK(mg::pttVelocity(0.f, 220.f) == 0.f);
+  CHECK(mg::pttVelocity(0.5f, 0.f) == 0.f);
+  // PAT = PEP + PTT, and PEP is a large fraction of it. Subtracting an assumed PEP is an estimate
+  // resting entirely on that assumption, which is why it is only ever shown beside PAT.
+  CHECK(near(mg::pttFromPat(220.f, 90.f), 130.0, 0.01));
+  CHECK(mg::pttFromPat(60.f, 90.f) == 0.f);              // never negative
+  // The velocity implied by the two differs by a lot, which IS the point of labelling them apart.
+  CHECK(mg::pttVelocity(0.5f, mg::pttFromPat(220.f, 90.f)) > 1.5f * mg::pttVelocity(0.5f, 220.f));
+}
+
 static void testProbeCfg() {
   mg::ProbeCfg c;
   bool pinsOk = true;
@@ -1155,7 +1254,8 @@ static void testProbeCfg() {
   w.max = mg::MaxUi{true, false, 400.f, 12.5f, 2, 3, 4};
   w.strap = mg::StrapUi{true, "Polar H10 035AD23E"};
   w.muse = mg::MuseUi{true, false, "Muse-ABCD", "20"};
-  char doc2[1536];
+  w.ptt = mg::PttUi{0.62f, 85.f};
+  char doc2[1792];
   const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
   CHECK(wrote > 0 && wrote < (int)sizeof doc2);
   mg::ProbeCfg r;
@@ -1174,6 +1274,7 @@ static void testProbeCfg() {
   CHECK(r.strap.on && strcmp(r.strap.name, "Polar H10 035AD23E") == 0);
   CHECK(r.muse.on && !r.muse.ppg);
   CHECK(strcmp(r.muse.name, "Muse-ABCD") == 0 && strcmp(r.muse.preset, "20") == 0);
+  CHECK(near(r.ptt.pathM, 0.62, 1e-3) && r.ptt.pepMs == 85.f);
   CHECK(near(r.max.ledMa, 12.5, 0.01) && r.max.pw == 2 && r.max.range == 3 && r.max.avg == 4);
 }
 
@@ -1486,6 +1587,7 @@ int main() {
   testHrv();
   testMuse();
   testEeg();
+  testPtt();
   testConfig();
   testGh();
   if (failures) {

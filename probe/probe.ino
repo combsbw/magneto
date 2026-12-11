@@ -40,6 +40,7 @@
 #include "maxdrv.h"
 #include "strap.h"
 #include "musedrv.h"
+#include "pttlink.h"
 #include "eeg.h"
 #include "ppg.h"
 #include "pcfg.h"
@@ -112,6 +113,7 @@ static void applyHardware() {
   snprintf(mu.name, sizeof mu.name, "%s", cfg.muse.name);
   snprintf(mu.preset, sizeof mu.preset, "%s", cfg.muse.preset);
   museBegin(mu);
+  pttSetPath(cfg.ptt.pathM, cfg.ptt.pepMs);
   qcfg.on = cfg.qmc.on;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
@@ -125,7 +127,7 @@ static void applyHardware() {
 // and a flash write inside the sampler's stride is what made the controller trip its own probe
 // watchdog mid-treatment.
 static void cfgSaveNow() {
-  char doc[1536];
+  char doc[1792];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   if (n > 0 && n < (int)sizeof doc) prefs.putBytes("cfg", doc, (size_t)n);
   cfgDirty = false;
@@ -243,6 +245,8 @@ static void handleState() {
   strapCopy(st);
   MuseSnap mu;
   museCopy(mu);
+  PttSnap pt;
+  pttCopy(pt);
   // Five EEG channels, each with its own verdict: a headband half off still produces a perfectly
   // computable spectrum on the electrode that fell off, so the quality travels with the numbers.
   char muCh[640];
@@ -266,7 +270,7 @@ static void handleState() {
   float vcmLo = 0, vcmHi = 0;
   const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
                                       bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
-  char buf[5632];
+  char buf[6144];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -303,7 +307,10 @@ static void handleState() {
     "\"muEegHz\":%.0f,\"muPpgHz\":%.0f,\"muPkts\":%lu,\"muGood\":%d,\"muHeadOk\":%d,"
     "\"muHead\":[%.4f,%.4f,%.4f,%.4f,%.4f],\"muHeadAt\":%.2f,"
     "\"muPpgOn\":%d,\"muIr\":%lu,\"muRed\":%lu,\"muPi\":%.3f,\"muBpm\":%.1f,\"muBeatOk\":%d,"
-    "\"muCh\":[%s]}",
+    "\"muCh\":[%s],"
+    "\"ptOk\":%d,\"ptEcg\":%d,\"ptPpg\":%d,\"ptPat\":%.1f,\"ptSd\":%.1f,\"ptN\":%d,"
+    "\"ptPaired\":%lu,\"ptLost\":%lu,\"ptPath\":%.3f,\"ptPep\":%.0f,"
+    "\"ptPwvPat\":%.2f,\"ptPtt\":%.1f,\"ptPwv\":%.2f}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -345,7 +352,10 @@ static void handleState() {
     mu.eegHz, mu.ppgHz, (unsigned long)mu.packets, mu.goodChans, mu.headOk ? 1 : 0,
     mu.headRel[0], mu.headRel[1], mu.headRel[2], mu.headRel[3], mu.headRel[4], mu.headAlphaTheta,
     mu.ppgOn ? 1 : 0, (unsigned long)mu.ppgIr, (unsigned long)mu.ppgRed,
-    mu.ppgPerfusionPct, mu.ppgBpm, mu.ppgBeatOk ? 1 : 0, muCh);
+    mu.ppgPerfusionPct, mu.ppgBpm, mu.ppgBeatOk ? 1 : 0, muCh,
+    pt.ok ? 1 : 0, pt.haveEcg ? 1 : 0, pt.havePpg ? 1 : 0, pt.patMs, pt.patSdMs, pt.pairs,
+    (unsigned long)pt.paired, (unsigned long)pt.unpaired, pt.pathM, pt.pepMs,
+    pt.pwvPat, pt.pttMs, pt.pwvPtt);
   sendJson(200, buf);
 }
 
@@ -408,7 +418,7 @@ static void handleFold() {
 }
 
 static void handleConfigGet() {
-  char doc[1536];
+  char doc[1792];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   sendJson(200, (n > 0 && n < (int)sizeof doc) ? doc : "{}");
 }
@@ -493,6 +503,20 @@ static void handleEeg() {
   sendJson(200, out);
 }
 
+// The paired intervals themselves. Beat-to-beat PAT moves by a few milliseconds, so the scatter
+// of this series is how a reader tells a measurement from a run of mispairings.
+static void handlePtt() {
+  static float buf[64];
+  const int n = pttSeries(buf, 64);
+  const size_t cap = 80 + (size_t)n * 8;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"n\":%d,\"a\":[", n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", buf[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -527,6 +551,7 @@ static void handleCmd() {
   else if (c == "oxclear") maxClearStats();
   else if (c == "stclear") strapClear();
   else if (c == "muclear") museClear();
+  else if (c == "ptclear") pttClear();
   else if (c == "adkind") {
     // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
     // all move together, which is the entire point of a preset.
@@ -592,6 +617,7 @@ void setup() {
   server.on("/api/ox", HTTP_GET, handleOx);
   server.on("/api/rr", HTTP_GET, handleRr);
   server.on("/api/eeg", HTTP_GET, handleEeg);
+  server.on("/api/ptt", HTTP_GET, handlePtt);
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.onNotFound([]() {
     if (radioSta) { server.send(404, "text/plain", "not found"); return; }
