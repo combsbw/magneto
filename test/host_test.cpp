@@ -249,12 +249,45 @@ static void testBatt() {
 }
 
 static void testLink() {
+  // ---- the bio frame ----
+  // It rides the same link as telemetry but is a different kind, and a receiver must never accept
+  // one for the other: they are different sizes carrying different meanings at the same offsets.
+  mg::LinkBio b = {};
+  b.flags = mg::LB_HR | mg::LB_SPO2 | mg::LB_PAT;
+  b.bpm = 61.5f;
+  b.spo2 = 96.f;
+  b.patMs = 214.f;
+  b.src = mg::LBS_STRAP;
+  mg::linkSeal(b, mg::LINK_BIO, 7);
+  CHECK(mg::linkOk<mg::LinkBio>(&b, sizeof b, mg::LINK_BIO));
+  CHECK(!mg::linkOk<mg::LinkBio>(&b, sizeof b, mg::LINK_TELEM));     // right frame, wrong kind
+  CHECK(!mg::linkOk<mg::LinkTelem>(&b, sizeof b, mg::LINK_TELEM));   // and never as telemetry
+  CHECK(!mg::linkOk<mg::LinkBio>(&b, sizeof b - 1, mg::LINK_BIO));   // truncated
+  {
+    mg::LinkBio bad = b;
+    bad.bpm = 200.f;                                                  // one field changed
+    CHECK(!mg::linkOk<mg::LinkBio>(&bad, sizeof bad, mg::LINK_BIO));  // ... and the seal catches it
+  }
+  CHECK(b.h.ver == mg::LINK_VER && mg::LINK_VER == 2);
+
   // a sealed frame validates; one bit anywhere in it does not
   mg::LinkTelem t = {};
   t.flags = mg::LF_COIL_T | mg::LF_FET_T;
   t.tCoilF = 101.5f; t.tFetF = 128.25f; t.upMs = 5000;
+  // the measured pulse timing added in version 2
+  t.flags |= mg::LF_PULSE;
+  t.onUs = 420; t.perUs = 80000; t.cycles = 1234;
   mg::linkSeal(t, mg::LINK_TELEM, 42);
   CHECK(mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_TELEM));
+  CHECK(t.onUs == 420 && t.perUs == 80000 && t.cycles == 1234);
+  CHECK(!mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_BIO));
+  // A frame from a version-1 peer is rejected on the version, not read as a shorter struct - the
+  // one kind of wire-format bug that produces plausible numbers rather than obvious nonsense.
+  {
+    mg::LinkTelem old1 = t;
+    old1.h.ver = 1;
+    CHECK(!mg::linkOk<mg::LinkTelem>(&old1, sizeof old1, mg::LINK_TELEM));
+  }
   CHECK(!mg::linkOk<mg::LinkTelem>(&t, sizeof t, mg::LINK_STATE));     // right frame, wrong kind
   CHECK(!mg::linkOk<mg::LinkTelem>(&t, (int)sizeof t - 1, mg::LINK_TELEM));
   CHECK(!mg::linkOk<mg::LinkTelem>(nullptr, sizeof t, mg::LINK_TELEM));

@@ -15,10 +15,13 @@
 namespace mg {
 
 static const uint8_t LINK_MAGIC = 0xB7;
-static const uint8_t LINK_VER = 1;
+// Version 2 added measured pulse timing to the telemetry frame and a bio frame beside it. A
+// mismatched pair rejects cleanly on the version rather than reading a shorter struct as a longer
+// one, which is the only kind of wire-format bug that produces plausible numbers.
+static const uint8_t LINK_VER = 2;
 static const int LINK_MAC = 6;
 
-enum LinkKind : uint8_t { LINK_NONE = 0, LINK_TELEM = 1, LINK_STATE = 2, LINK_HELLO = 3 };
+enum LinkKind : uint8_t { LINK_NONE = 0, LINK_TELEM = 1, LINK_STATE = 2, LINK_HELLO = 3, LINK_BIO = 4 };
 
 // What a telemetry frame is allowed to claim. A probe says which of its channels are real; the
 // controller must never read a field whose bit is clear, because an unfitted probe reports 0.
@@ -30,6 +33,19 @@ enum LinkFlag : uint16_t {
   LF_FIELD  = 1 << 4,      // the field summary is real
   LF_FREQ   = 1 << 5,      // the measured frequency is real
   LF_FAULT  = 1 << 6,      // the probe itself is unhappy; the controller should not start
+  LF_PULSE  = 1 << 7,      // the measured pulse timing is real
+};
+
+// The same idea for the bio frame: a probe with no oximeter must never look like a reading of
+// zero percent saturation on the controller's side.
+enum LinkBioFlag : uint16_t {
+  LB_HR    = 1 << 0,       // a heart rate, from whichever instrument found it
+  LB_HRV   = 1 << 1,       // the interval statistics are over consistent intervals
+  LB_SPO2  = 1 << 2,       // every precondition for a saturation held
+  LB_PERF  = 1 << 3,       // a perfusion index
+  LB_EEG   = 1 << 4,       // at least one electrode was good
+  LB_PAT   = 1 << 5,       // the pairings are consistent
+  LB_ECG   = 1 << 6,       // the local ECG front end is running
 };
 
 // CRC-16/CCITT-FALSE. Small, and catches the bit errors a radio actually produces.
@@ -63,8 +79,33 @@ struct __attribute__((packed)) LinkTelem {
   float bPeakUt, bAvgUt;   // field summary
   float dbdtMax;           // mT/s
   float hz;                // measured drive frequency
+  uint32_t onUs, perUs;    // measured pulse width and period, recovered from the field itself
+  uint32_t cycles;         // pulses counted since the probe's last reset
   uint16_t crc;
 };
+
+// probe -> controller, once a second: the simplified bio summary the controller's page shows
+// beside the coil numbers. Everything here is a conclusion, not a waveform - the probe's own page
+// is where the traces live.
+struct __attribute__((packed)) LinkBio {
+  LinkHead h;
+  uint16_t flags;
+  uint16_t pad2;
+  float bpm;
+  float rmssdMs, sdnnMs;
+  float spo2, perfusionPct;
+  float eegAlphaRel;       // alpha as a fraction of 1-44 Hz, averaged over good electrodes
+  uint8_t eegGood;         // how many electrodes were worth using
+  uint8_t src;             // which instrument the heart rate came from, LinkBioSrc
+  uint16_t pad3;
+  float patMs, pwv;
+  float ecgUvRms;          // the local front end's signal amplitude, microvolts
+  uint16_t crc;
+};
+
+// Where a heart rate came from matters: a chest strap's intervals are better than an optical
+// pulse's, which are better than a band-passed ECG trace's, and the page should say which.
+enum LinkBioSrc : uint8_t { LBS_NONE = 0, LBS_STRAP = 1, LBS_ECG = 2, LBS_PPG = 3, LBS_MUSE = 4 };
 
 // controller -> probe: enough for the probe to label and correlate what it is recording
 struct __attribute__((packed)) LinkState {

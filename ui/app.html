@@ -411,6 +411,12 @@ details.fold>div{padding-bottom:11px}
     <h2>Probe <span class="sp"></span><span class="pill" id="linkPill"><span class="dot"></span><span id="linkTxt">—</span></span></h2>
     <div class="tiles" id="linkTiles"></div>
     <div class="note small mt8" id="linkNote"></div>
+    <h2 class="mt12 hide" id="measHead">Measured coil</h2>
+    <div class="tiles" id="measTiles"></div>
+    <div class="note small mt8 hide" id="measNote"></div>
+    <h2 class="mt12 hide" id="bioHead">Bio</h2>
+    <div class="tiles" id="bioTiles"></div>
+    <div class="note small mt8 hide" id="bioNote"></div>
   </div>
 
   <div class="card">
@@ -1596,6 +1602,48 @@ function renderLink(){
     'quiet nothing is watching the coil'+(cfg.link.required?' and a treatment will not start.':'.');
   else note.textContent='Temperatures from the probe are held to the same limits as a local one, and the hotter '+
     'reading wins, so adding a source only ever makes the safety gate stricter.';
+
+  /* Measured versus commanded. The timer's own readback says what the hardware was told to do;
+     the probe says what the coil actually produced in the air. They are different claims, and
+     showing them side by side is the only way a difference is visible at all. */
+  const mt=[],mper=Number(s.mper)||0,mpw=Number(s.mpw)||0;
+  const haveMeas=up&&mper>0;
+  if(haveMeas){
+    const mhz=1e6/mper, chz=Number(s.hz)||0;
+    mt.push(tileHtml('Frequency',fmtHzV(mhz),'Hz','measured &middot; '+fmtHzV(chz)+' commanded'));
+    mt.push(tileHtml('Pulse width',fmtUs(mpw),'','measured &middot; '+fmtUs(Number(s.pw)||0)+' commanded'));
+    mt.push(tileHtml('Duty',fmt(mpw/mper*100,mpw/mper>=0.01?2:4),'%','measured'));
+    if(chz>0)mt.push(tileHtml('Frequency error',fmt((mhz-chz)/chz*100,2),'%','measured vs commanded'));
+    if(f&16){const pb=fmtUT(s.lkb);mt.push(tileHtml('Peak field',pb[0],pb[1],'at the probe'));}
+    if(f&16)mt.push(tileHtml('Peak dB/dt',fmt(s.lkdb,Math.abs(s.lkdb)>=100?0:1),'mT/s',''));
+  }
+  $('#measTiles').innerHTML=mt.join('');
+  $('#measHead').classList.toggle('hide',!mt.length);
+  $('#measNote').classList.toggle('hide',!mt.length);
+  if(mt.length)$('#measNote').innerHTML='The probe has no drive timer: it recovers the pulse train '+
+    'from the field itself, so these are the edges that actually happened - including whatever the '+
+    'driver, the MOSFET and the coil did to them. Its own page has the waveform.';
+
+  /* The bio summary: conclusions only, and each one carries where it came from, because a heart
+     rate from a chest strap and one from a finger that moved are not the same claim. */
+  const bf=Number(s.bioflg)||0,bt=[];
+  const SRC=['','chest strap','ECG','pulse oximeter','headband'];
+  if(s.bio){
+    if(bf&1)bt.push(tileHtml('Heart rate',fmt(s.biobpm,0),'bpm',SRC[Number(s.biosrc)||0]||''));
+    if(bf&2)bt.push(tileHtml('RMSSD',fmt(s.biormssd,1),'ms','beat to beat'));
+    if(bf&4)bt.push(tileHtml('SpO&#8322;',fmt(s.biospo2,0),'%','uncalibrated, a trend'));
+    if(bf&8)bt.push(tileHtml('Perfusion',fmt(s.biopi,2),'%','pulsing fraction'));
+    if(bf&16)bt.push(tileHtml('Alpha',fmt(s.bioeeg*100,0),'%',s.bioeegn+' of 5 electrodes'));
+    if(bf&32)bt.push(tileHtml('Pulse arrival',fmt(s.biopat,0),'ms',
+      s.biopwv>0?(fmt(s.biopwv,2)+' m/s'):'R wave to pulse foot'));
+    if(bf&64)bt.push(tileHtml('ECG signal',fmt(s.bioecg,0),'µV','RMS in band'));
+  }
+  $('#bioTiles').innerHTML=bt.join('');
+  $('#bioHead').classList.toggle('hide',!bt.length);
+  $('#bioNote').classList.toggle('hide',!bt.length);
+  if(bt.length)$('#bioNote').innerHTML='A summary, once a second. Only what the probe could stand '+
+    'behind is here - a sensor that is not fitted, or whose preconditions did not hold, sends '+
+    'nothing rather than a zero. The traces, the spectra and the reasons live on the probe\'s own page.';
 }
 
 /* ================= commands ================= */

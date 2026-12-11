@@ -432,6 +432,30 @@ device is simply never found, and that failure looks exactly like being out of r
 owns the scanner, asks each registered client whether an advert is theirs, and hands it over;
 clients never touch `NimBLEScan`. The host stays uninitialised until something actually wants it.
 
+### What crosses the link
+
+The controller's page shows the probe's conclusions beside its own, in two sections of the Probe
+card, and the wire format (`link.h`, version 2) carries them as two separate frames:
+
+- **Measured coil.** The controller already reads its own pulse timer back, which says what the
+  hardware was *told* to do. The probe recovers the pulse train from the field itself, which says
+  what the coil actually *produced* - including whatever the driver, the MOSFET and the coil did to
+  it. Those are different claims, and the page puts measured beside commanded with the error
+  between them, because a difference is invisible otherwise.
+- **Bio.** A once-a-second summary of conclusions only, each carrying **where it came from** - a
+  heart rate from a chest strap and one from a finger that moved are not the same claim, so the
+  probe picks the best source that has one and says which it used. Anything whose preconditions did
+  not hold sends *nothing* rather than a zero, and the controller shows nothing rather than a
+  reading. The traces, the spectra and the reasons stay on the probe's own page.
+
+The bio frame is deliberately **not** part of the link's freshness watch: a probe with no bio
+sensors sends none, and the safety path must not read that as silence. It carries its own staleness
+instead - three seconds of a once-a-second frame.
+
+`LINK_VER` went to 2 with these additions, so a mismatched pair rejects on the version rather than
+reading a shorter struct as a longer one, which is the one kind of wire-format bug that produces
+plausible numbers instead of obvious nonsense. There is a test for exactly that.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's

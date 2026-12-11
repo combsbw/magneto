@@ -17,6 +17,8 @@ static bool lPaired = false;
 static Preferences lPrefs;
 
 static mg::LinkTelem lTelem;
+static mg::LinkBio lBio;
+static bool lBioNew = false;
 static mg::LinkState lState;
 static volatile bool lTelemNew = false, lStateNew = false;
 static mg::LinkWatch lWatch;
@@ -50,6 +52,16 @@ static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
 
   const uint32_t now = millis();
   if (lRole == LINK_ROLE_CONTROL) {
+    // The bio summary rides the same link at its own rate. It is NOT part of the freshness watch:
+    // a probe with no bio sensors sends none, and the safety path must not read that as silence.
+    if (mg::linkOk<mg::LinkBio>(data, len, mg::LINK_BIO)) {
+      const mg::LinkBio* b = (const mg::LinkBio*)data;
+      portENTER_CRITICAL_ISR(&lMux);
+      memcpy(&lBio, b, sizeof lBio);
+      lBioNew = true;
+      portEXIT_CRITICAL_ISR(&lMux);
+      return;
+    }
     if (!mg::linkOk<mg::LinkTelem>(data, len, mg::LINK_TELEM)) return;
     const mg::LinkTelem* f = (const mg::LinkTelem*)data;
     portENTER_CRITICAL_ISR(&lMux);
@@ -129,11 +141,20 @@ static bool sendFrame(const T& f) {
 
 bool linkSendTelem(const mg::LinkTelem& f) { return sendFrame(f); }
 bool linkSendState(const mg::LinkState& f) { return sendFrame(f); }
+bool linkSendBio(const mg::LinkBio& f) { return sendFrame(f); }
 
 bool linkTakeTelem(mg::LinkTelem& out) {
   bool got = false;
   portENTER_CRITICAL(&lMux);
   if (lTelemNew) { memcpy(&out, &lTelem, sizeof out); lTelemNew = false; got = true; }
+  portEXIT_CRITICAL(&lMux);
+  return got;
+}
+
+bool linkTakeBio(mg::LinkBio& out) {
+  bool got = false;
+  portENTER_CRITICAL(&lMux);
+  if (lBioNew) { memcpy(&out, &lBio, sizeof out); lBioNew = false; got = true; }
   portEXIT_CRITICAL(&lMux);
   return got;
 }

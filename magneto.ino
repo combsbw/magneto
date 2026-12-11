@@ -121,6 +121,11 @@ static const uint32_t BAT_MIN_SPAN_MS = 120000;   // two minutes before any proj
 // The probe owns the thermistors now, so its telemetry is a safety input and its silence is a
 // fault. Readings are only believed while the link is up AND the probe says the channel is real.
 static mg::LinkTelem rxTelem;
+// The probe's bio summary. Kept separately and with its own age, because it is not part of the
+// link's freshness watch: a probe with no bio sensors sends none, and silence there is normal.
+static mg::LinkBio rxBio;
+static bool rxBioHave = false;
+static uint32_t rxBioAt = 0;
 static bool rxHave = false;
 static uint32_t linkSeq = 0;
 
@@ -237,6 +242,10 @@ static int stateJson(char* buf, size_t cap) {
   if (eng.state == mg::ST_RUN) eng.drive(now, &hz, &pw, &stageIdx, &stageT);
   else if (stageIdx >= 0) { hz = eng.plan.st[stageIdx].hz; pw = eng.plan.st[stageIdx].pwUs; }
   const bool pf = rxHave && (rxTelem.flags & mg::LF_FIELD);
+  const bool mp = rxHave && (rxTelem.flags & mg::LF_PULSE);
+  // Bio has its own staleness: three seconds of a once-a-second frame. Stale bio is shown as
+  // absent rather than as the last thing that happened to arrive.
+  const bool bioFresh = rxBioHave && (millis() - rxBioAt) < 3000;
   int n = snprintf(buf, cap,
     "{\"app\":\"magneto\",\"ver\":\"%s\",\"s\":\"%s\",\"t\":%.2f,\"total\":%.1f,\"stage\":%d,\"nwin\":%d,"
     "\"hz\":%.1f,\"pw\":%.0f,\"duty\":%.5f,\"trip\":%d,\"rev\":%lu,\"ota\":%d,\"up\":%lu,\"net\":\"%s\",\"fail\":%d,"
@@ -244,7 +253,11 @@ static int stateJson(char* buf, size_t cap) {
     "\"bok\":%d,\"bv\":%.3f,\"bs\":%.4f,\"ba\":%.3f,\"bl\":%.0f,\"bpin\":%.3f,\"bgpio\":%d,"
     "\"lk\":%d,\"lkp\":%d,\"lkage\":%lu,\"lkch\":%d,\"lklost\":%lu,\"lkflg\":%u,"
     "\"lkt\":%.1f,\"lkf\":%.1f,\"lkb\":%.2f,\"lkba\":%.2f,\"lkdb\":%.2f,\"lkhz\":%.2f,"
-    "\"pwmax\":%.0f,\"hwpw\":%lu,\"hwper\":%lu}",
+    "\"pwmax\":%.0f,\"hwpw\":%lu,\"hwper\":%lu,"
+    "\"mpw\":%lu,\"mper\":%lu,\"mcyc\":%lu,"
+    "\"bio\":%d,\"bioage\":%lu,\"bioflg\":%u,\"biobpm\":%.1f,\"biosrc\":%u,"
+    "\"biormssd\":%.1f,\"biosdnn\":%.1f,\"biospo2\":%.1f,\"biopi\":%.2f,"
+    "\"bioeeg\":%.3f,\"bioeegn\":%u,\"biopat\":%.1f,\"biopwv\":%.2f,\"bioecg\":%.1f}",
     FW_VERSION, mg::stateName(eng.state), t, eng.total, stageIdx, eng.nWin,
     hz, pw, mg::dutyOf(hz, pw) * 100.0, (int)eng.trip, (unsigned long)cfgRev, otaBusy ? 1 : 0,
     (unsigned long)(millis() / 1000), radioSta ? "sta" : "ap", staFailed ? 1 : 0,
@@ -262,7 +275,18 @@ static int stateJson(char* buf, size_t cap) {
     // Ground truth, read back off the pulse timer itself rather than from the plan: the on-time and
     // period the ISR is really producing. The page checks the slider against these, so "the slider
     // says 400 us" is backed by the hardware and not by the page agreeing with itself.
-    (unsigned long)(coilRunning() ? coilOnUs() : 0), (unsigned long)(coilRunning() ? coilPeriodUs() : 0));
+    (unsigned long)(coilRunning() ? coilOnUs() : 0), (unsigned long)(coilRunning() ? coilPeriodUs() : 0),
+    // ... and the pulse the PROBE saw in the field, which is a different claim again: the timer
+    // says what was commanded of the hardware, this says what the coil actually produced.
+    (unsigned long)(mp ? rxTelem.onUs : 0), (unsigned long)(mp ? rxTelem.perUs : 0),
+    (unsigned long)(mp ? rxTelem.cycles : 0),
+    bioFresh ? 1 : 0, (unsigned long)(rxBioHave ? (millis() - rxBioAt) : 0),
+    (unsigned)(bioFresh ? rxBio.flags : 0),
+    bioFresh ? rxBio.bpm : 0.f, (unsigned)(bioFresh ? rxBio.src : 0),
+    bioFresh ? rxBio.rmssdMs : 0.f, bioFresh ? rxBio.sdnnMs : 0.f,
+    bioFresh ? rxBio.spo2 : 0.f, bioFresh ? rxBio.perfusionPct : 0.f,
+    bioFresh ? rxBio.eegAlphaRel : 0.f, (unsigned)(bioFresh ? rxBio.eegGood : 0),
+    bioFresh ? rxBio.patMs : 0.f, bioFresh ? rxBio.pwv : 0.f, bioFresh ? rxBio.ecgUvRms : 0.f);
   UNLOCK();
   return (n > 0 && (size_t)n < cap) ? n : -1;
 }
@@ -1012,6 +1036,7 @@ static void safetyAndDrive() {
   if (cfg.link.on) {
     linkWatchStep(ms, (uint32_t)(cfg.link.lostSec * 1000.f));
     if (linkTakeTelem(rxTelem)) rxHave = true;
+    if (linkTakeBio(rxBio)) { rxBioHave = true; rxBioAt = millis(); }
     if (linkWatch().restarted) rxHave = false;
     static uint32_t txAt = 0;
     if ((uint32_t)(ms - txAt) >= 500) {       // tell the probe what the coil is doing

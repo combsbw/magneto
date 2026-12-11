@@ -25,10 +25,12 @@ int linkChannel();
 // Send. Returns false when there is no peer yet or the radio refused the frame.
 bool linkSendTelem(const mg::LinkTelem& f);
 bool linkSendState(const mg::LinkState& f);
+bool linkSendBio(const mg::LinkBio& f);
 
 // Latest received frame, with the watch that says whether it can still be believed. Copies under a
 // lock, so the caller never reads a half-written frame.
 bool linkTakeTelem(mg::LinkTelem& out);     // controller side; true if one arrived since last call
+bool linkTakeBio(mg::LinkBio& out);         // controller side; the once-a-second bio summary
 bool linkTakeState(mg::LinkState& out);     // probe side
 void linkWatchStep(uint32_t nowMs, uint32_t timeoutMs);
 const mg::LinkWatch& linkWatch();

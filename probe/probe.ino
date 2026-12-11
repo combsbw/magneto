@@ -213,6 +213,15 @@ static void linkSend(const SenseSnap& s) {
     f |= mg::LF_FIELD;
   }
   if (s.pkHz > 0.f && s.pkSnr > 3.f) { t.hz = s.pkHz; f |= mg::LF_FREQ; }
+  // The pulse the probe actually saw, so the controller's page can put measured beside commanded
+  // rather than showing only what it asked for.
+  CoilEdge e;
+  if (coilEdge(&e) && coilRunning()) {
+    t.onUs = e.onUs;
+    t.perUs = e.perUs;
+    t.cycles = e.cycles;
+    f |= mg::LF_PULSE;
+  }
   // If the hall sensors are not fitted but the magnetometer is, it carries the field instead.
   if (!(f & mg::LF_FIELD)) {
     QmcSnap q;
@@ -222,6 +231,44 @@ static void linkSend(const SenseSnap& s) {
   t.flags = f;
   mg::linkSeal(t, mg::LINK_TELEM, ++txSeq);
   esp_now_send(paired ? peer : kBroadcast, (const uint8_t*)&t, sizeof t);
+}
+
+// The bio summary: conclusions only, once a second. The traces live on this board's own page -
+// what crosses the link is what the controller's page can act on at a glance.
+static void linkSendBioSummary() {
+  MaxSnap ox;
+  maxCopy(ox);
+  StrapSnap st;
+  strapCopy(st);
+  MuseSnap mu;
+  museCopy(mu);
+  AdsSnap ad;
+  adsCopy(ad);
+  PttSnap pt;
+  pttCopy(pt);
+
+  mg::LinkBio b = {};
+  uint16_t f = 0;
+  // Heart rate, from the best source that has one. A strap's intervals beat an optical pulse's,
+  // which beat a band-passed ECG trace's - and the controller is told which, because "62 bpm" from
+  // a finger that moved is not the same claim as 62 bpm from a chest strap.
+  if (st.connected && st.meanRrMs > 0.f) { b.bpm = 60000.f / st.meanRrMs; b.src = mg::LBS_STRAP; f |= mg::LB_HR; }
+  else if (ad.present && ad.beatOk) { b.bpm = ad.bpm; b.src = mg::LBS_ECG; f |= mg::LB_HR; }
+  else if (ox.present && ox.beatOk) { b.bpm = ox.bpm; b.src = mg::LBS_PPG; f |= mg::LB_HR; }
+  else if (mu.connected && mu.ppgBeatOk) { b.bpm = mu.ppgBpm; b.src = mg::LBS_MUSE; f |= mg::LB_HR; }
+
+  if (st.connected && st.sdnnMs > 0.f) { b.rmssdMs = st.rmssdMs; b.sdnnMs = st.sdnnMs; f |= mg::LB_HRV; }
+  else if (ad.present && ad.beatOk) { b.rmssdMs = ad.rmssdMs; b.sdnnMs = ad.sdnnMs; f |= mg::LB_HRV; }
+
+  if (ox.present && ox.why == mg::PPG_OK) { b.spo2 = ox.spo2; f |= mg::LB_SPO2; }
+  if (ox.present && ox.perfusionPct > 0.f) { b.perfusionPct = ox.perfusionPct; f |= mg::LB_PERF; }
+  if (mu.connected && mu.headOk) { b.eegAlphaRel = mu.headRel[mg::EEG_ALPHA]; b.eegGood = (uint8_t)mu.goodChans; f |= mg::LB_EEG; }
+  if (pt.ok) { b.patMs = pt.patMs; b.pwv = pt.pwvPat; f |= mg::LB_PAT; }
+  if (ad.present && ad.ok) { b.ecgUvRms = ad.rmsUv; f |= mg::LB_ECG; }
+
+  b.flags = f;
+  mg::linkSeal(b, mg::LINK_BIO, ++txSeq);
+  esp_now_send(paired ? peer : kBroadcast, (const uint8_t*)&b, sizeof b);
 }
 
 // ---- web ---------------------------------------------------------------------------------------
@@ -653,6 +700,11 @@ void loop() {
     SenseSnap s;
     senseCopy(s);
     linkSend(s);
+  }
+  static uint32_t bioAt = 0;
+  if ((uint32_t)(ms - bioAt) >= 1000) {        // bio at 1 Hz: all of it moves on the scale of beats
+    bioAt = ms;
+    linkSendBioSummary();
   }
   delay(2);
 }
