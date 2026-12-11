@@ -327,6 +327,13 @@ details.fold>div{padding-bottom:11px}
 .bandkey{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-top:6px}
 .bandkey span{display:flex;align-items:center;gap:4px}
 .bandkey i{width:9px;height:9px;border-radius:2px;display:block}
+/* the legend IS the control: a swatch per source, tapped to turn it off */
+.legend{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.legend button{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card2);
+  color:var(--ink);border-radius:999px;padding:5px 10px;font-size:12px;cursor:pointer}
+.legend button.off{opacity:.42}
+.legend button i{width:10px;height:10px;border-radius:3px;display:block;flex:none}
+.legend button small{color:var(--mut);font-variant-numeric:tabular-nums}
 .wire{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto}
 .wire svg{display:block;min-width:430px;width:100%;height:auto}
 .wire text{font:10px -apple-system,system-ui;fill:var(--mut)}
@@ -507,6 +514,26 @@ details.fold>div{padding-bottom:11px}
   </div>
 
   <div class="card">
+    <h2>All signals <span class="sp"></span><span class="small mut mono" id="allSrc"></span></h2>
+    <div class="chbar mb8">
+      <div class="seg" id="allWin">
+        <button data-s="2">2 s</button>
+        <button data-s="5" class="on">5 s</button>
+        <button data-s="10">10 s</button>
+      </div>
+      <div class="sp"></div>
+      <label class="flex small mut">stack <span class="switch"><input type="checkbox" id="allStack" checked><i></i></span></label>
+    </div>
+    <div class="legend" id="allLegend"></div>
+    <div class="ch h300"><canvas id="chAll"></canvas><div class="cap" id="allCap"></div></div>
+    <div class="note small mt8">Every instrument here measures something different in units that
+      differ by six orders of magnitude, so each trace is scaled to <b>its own</b> range - the
+      vertical axis has no shared meaning and is not drawn. What the view is for is timing and
+      shape: whether the pulse, the pressure wave and the electrical activity line up, and in what
+      order. Each lane's own range is printed beside its name.</div>
+  </div>
+
+  <div class="card">
     <h2>Pulse shape</h2>
     <div class="ch h200"><canvas id="chFold"></canvas><div class="cap" id="foldCap"></div></div>
   </div>
@@ -610,7 +637,7 @@ function drawChart(cv,opt){
   if(!W||!H)return;
   if(cv.width!==W*dpr||cv.height!==H*dpr){cv.width=W*dpr;cv.height=H*dpr;}
   const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
-  const padL=44,padR=8,padT=10,padB=18,iw=W-padL-padR,ih=H-padT-padB;
+  const padL=opt.bare?10:44,padR=8,padT=10,padB=18,iw=W-padL-padR,ih=H-padT-padB;
   const ink=cssVar('--ink'),mut=cssVar('--mut'),line=cssVar('--line');
   // y range over every series (and bands)
   let lo=Infinity,hi=-Infinity;
@@ -643,7 +670,9 @@ function drawChart(cv,opt){
   // grid + y labels
   g.font='10px -apple-system,system-ui';g.fillStyle=mut;g.strokeStyle=line;g.lineWidth=1;
   const stepY=niceStep(y1-y0);
-  for(let v=Math.ceil(y0/stepY)*stepY;v<=y1;v+=stepY){
+  // bare: several traces each scaled to their own range share this canvas, so a y axis would be
+  // numbers that belong to none of them. Drawing it anyway is worse than leaving it out.
+  if(!opt.bare)for(let v=Math.ceil(y0/stepY)*stepY;v<=y1;v+=stepY){
     const y=Y(v);g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
     g.fillText(fmtTick(snapTick(v,stepY)),3,y+3);}
   // x labels
@@ -657,7 +686,7 @@ function drawChart(cv,opt){
     g.textAlign='left';
   }
   // zero line
-  if(y0<0&&y1>0){g.strokeStyle=mut;g.globalAlpha=.5;g.beginPath();g.moveTo(padL,Y(0));g.lineTo(W-padR,Y(0));g.stroke();g.globalAlpha=1;}
+  if(!opt.bare&&y0<0&&y1>0){g.strokeStyle=mut;g.globalAlpha=.5;g.beginPath();g.moveTo(padL,Y(0));g.lineTo(W-padR,Y(0));g.stroke();g.globalAlpha=1;}
   // threshold lines
   if(opt.hline!==undefined&&Number.isFinite(opt.hline)){
     g.strokeStyle=cssVar('--bad');g.setLineDash([5,4]);g.beginPath();g.moveTo(padL,Y(opt.hline));g.lineTo(W-padR,Y(opt.hline));g.stroke();g.setLineDash([]);}
@@ -728,6 +757,10 @@ $('#tabs').addEventListener('click',e=>{const b=e.target.closest('button');if(!b
   TAB=b.dataset.tab;
   $$('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
   $$('.tabpanel').forEach(p=>p.classList.toggle('on',p.id==='tab-'+TAB));
+  // A canvas in a hidden panel has no size, so whatever was drawn there is gone. Redraw what the
+  // newly visible tab owns rather than leaving it blank until the next poll comes round.
+  if(TAB==='scope'){scopeDraw();foldDraw();specDraw();allDraw();}
+  if(TAB==='live'){bioDraw();oxDraw();rrDraw();eegDraw();pttDraw();}
 });
 
 /* One request at a time, each with its own timeout: the board's web server takes one connection,
@@ -1367,6 +1400,107 @@ function eegDraw(){
   $('#eegCap').textContent=nm+' · µV · '+fmt(r.fs,0)+' /s';
 }
 
+/* ================= the overlay =================
+   Four instruments, four rates, four sets of units. Putting them on one axis in volts would make
+   everything but the largest a flat line, so each is scaled to its own range and - by default -
+   given its own lane. The axis then means nothing and is not drawn; what the view is for is
+   timing: whether the pulse, the pressure wave and the electrical activity line up, and in what
+   order they arrive. */
+const ALL=[
+  {k:'field', label:'Field',    color:'--acc',   unit:'µT',  path:()=>'/api/wave?ch=0&us='+(OVERLAY.win*1000000)+'&trig=0'},
+  {k:'ecg',   label:'ECG',      color:'--bad',   unit:'µV',  path:()=>'/api/bio'},
+  {k:'ox',    label:'Pulse',    color:'--acc2',  unit:'',    path:()=>'/api/ox'},
+  {k:'eeg',   label:'EEG',      color:'--warn',  unit:'µV',  path:()=>'/api/eeg?ch='+MUCH}];
+const OVERLAY={win:load('mgp-ow',5),stack:true,on:load('mgp-oon',{field:1,ecg:1,ox:1,eeg:1}),data:{}};
+
+/* A series of n samples at fs ends "now" and therefore covers the last n/fs seconds. Map it onto a
+   fixed grid of bins over the wanted window, leaving NaN where it does not reach - drawChart lifts
+   the pen on a non-finite value, so a short trace stops rather than being stretched to fit. */
+function resampleTail(a,fs,winSec,bins){
+  const out=new Array(bins).fill(NaN);
+  if(!a||!a.length||!(fs>0))return out;
+  const n=a.length;
+  for(let i=0;i<bins;i++){
+    const tRel=-winSec+(i+0.5)*winSec/bins;      // seconds before now, negative
+    const idx=Math.round(n+tRel*fs);
+    if(idx>=0&&idx<n){const v=a[idx];if(Number.isFinite(v))out[i]=v;}
+  }
+  return out;
+}
+function rangeOf(a){
+  let lo=Infinity,hi=-Infinity;
+  for(const v of a)if(Number.isFinite(v)){if(v<lo)lo=v;if(v>hi)hi=v;}
+  return (hi>lo)?[lo,hi]:null;
+}
+function available(k){
+  const s=ST;if(!s)return false;
+  if(k==='field')return s.fs>0;
+  if(k==='ecg')return !!s.adChip;
+  if(k==='ox')return !!s.oxOn;
+  if(k==='eeg')return !!s.muOn;
+  return false;
+}
+
+function allLegend(){
+  $('#allLegend').innerHTML=ALL.filter(x=>available(x.k)).map(x=>{
+    const d=OVERLAY.data[x.k];
+    const r=d&&d.range;
+    const sub=r?(fmt(r[0],Math.abs(r[0])>=100?0:1)+' to '+fmt(r[1],Math.abs(r[1])>=100?0:1)+' '+x.unit):'';
+    return '<button data-k="'+x.k+'"'+(OVERLAY.on[x.k]?'':' class="off"')+'>'+
+      '<i style="background:'+cssVar(x.color)+'"></i>'+x.label+
+      (sub?'<small>'+sub+'</small>':'')+'</button>';
+  }).join('')||'<span class="small mut">nothing to overlay yet</span>';
+}
+
+function allDraw(){
+  const bins=240,series=[],lanes=[];
+  const shown=ALL.filter(x=>available(x.k)&&OVERLAY.on[x.k]&&OVERLAY.data[x.k]);
+  shown.forEach((x,i)=>{
+    const d=OVERLAY.data[x.k];
+    const r=d.range;
+    if(!r)return;
+    const span=(r[1]-r[0])||1;
+    // Scale to 0..1 against its own range, then - when stacked - drop it into its own lane with a
+    // small gap, newest lane at the top so the order matches the legend.
+    const k=shown.length>1&&OVERLAY.stack?1/shown.length:1;
+    const base=OVERLAY.stack?(shown.length-1-i)*k:0;
+    const pad=OVERLAY.stack?0.08*k:0.02;
+    series.push({ys:d.norm.map(v=>Number.isFinite(v)?base+pad+(v-r[0])/span*(k-2*pad):NaN),
+                 color:cssVar(x.color),width:1.5});
+    lanes.push(x.label);
+  });
+  const cv=$('#chAll');
+  if(!series.length){
+    drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
+    $('#allCap').textContent='no sources selected';
+    return;
+  }
+  drawChart(cv,{n:bins,series:series,x0:-OVERLAY.win,x1:0,xu:'s',noSmooth:true,bare:true});
+  $('#allCap').textContent=lanes.join(' · ')+' · last '+OVERLAY.win+' s'+
+    (OVERLAY.stack?' · own lane, own scale':' · overlaid, each to its own scale');
+}
+
+async function allPoll(){
+  const bins=240;
+  for(const x of ALL){
+    if(!available(x.k)||!OVERLAY.on[x.k]){delete OVERLAY.data[x.k];continue;}
+    const r=await apiQuiet(x.path());
+    if(!r)continue;
+    // The field endpoint is min/max decimated; its midpoint is the trace.
+    let a=null,fs=0;
+    if(x.k==='field'&&r.mn&&r.mx){
+      a=r.mn.map((v,i)=>(v+r.mx[i])/2);
+      fs=r.dx>0?1e6/r.dx:0;
+    }else if(r.a){a=r.a;fs=r.fs;}
+    if(!a||!a.length)continue;
+    const norm=resampleTail(a,fs,OVERLAY.win,bins);
+    OVERLAY.data[x.k]={norm:norm,range:rangeOf(norm)};
+  }
+  allLegend();
+  allDraw();
+  $('#allSrc').textContent=Object.keys(OVERLAY.data).length+' of '+ALL.filter(x=>available(x.k)).length;
+}
+
 function renderPtt(){
   const s=ST,card=$('#ptCard');
   if(!s){card.classList.add('hide');return;}
@@ -1607,6 +1741,15 @@ $('#scopeSpan').addEventListener('click',e=>{const b=e.target.closest('.chip');i
   SCOPE.us=Number(b.dataset.us);store('mgp-us',SCOPE.us);
   $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',x===b));CHS.delete($('#chScope'));});
 $('#scopeTrig').addEventListener('change',e=>{SCOPE.trig=e.target.checked;});
+$('#allWin').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  OVERLAY.win=Number(b.dataset.s);store('mgp-ow',OVERLAY.win);
+  $$('#allWin button').forEach(x=>x.classList.toggle('on',x===b));
+  CHS.delete($('#chAll'));});
+$('#allStack').addEventListener('change',e=>{OVERLAY.stack=e.target.checked;CHS.delete($('#chAll'));allDraw();});
+$('#allLegend').addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(!b)return;
+  OVERLAY.on[b.dataset.k]=OVERLAY.on[b.dataset.k]?0:1;store('mgp-oon',OVERLAY.on);
+  allLegend();CHS.delete($('#chAll'));allDraw();});
+$$('#allWin button').forEach(x=>x.classList.toggle('on',Number(x.dataset.s)===OVERLAY.win));
 
 let turn=0;
 async function tick(){
@@ -1649,16 +1792,17 @@ async function tick(){
   }
   if(TAB==='set'){renderDev();fillSettings();drawBioWire();}
   if(TAB==='scope'&&ST){
-    const k=(turn++)%3;
+    const k=(turn++)%4;
     if(k===0){const r=await apiQuiet('/api/wave?ch='+SCOPE.ch+'&us='+SCOPE.us+'&trig='+(SCOPE.trig?1:0));
       if(r&&r.n)SCOPE.wave=r;scopeDraw();}
     else if(k===1){const r=await apiQuiet('/api/fold');SCOPE.fold=r;foldDraw();}
-    else{const r=await apiQuiet('/api/spec');SCOPE.spec=r;specDraw();}
+    else if(k===2){const r=await apiQuiet('/api/spec');SCOPE.spec=r;specDraw();}
+    else await allPoll();
   }
   setTimeout(tick,document.hidden?2000:(TAB==='scope'?250:400));
 }
 addEventListener('resize',debounce(()=>{
-  if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
+  if(TAB==='scope'){scopeDraw();foldDraw();specDraw();allDraw();}
   if(TAB==='live'){bioDraw();oxDraw();rrDraw();eegDraw();pttDraw();}},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));

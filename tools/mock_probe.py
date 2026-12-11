@@ -85,10 +85,16 @@ def state():
     }
 
 
-def wave(n=240):
-    return {"fs": 9800, "n": n, "x0": -50.0, "dx": 2.0, "trig": 1,
-            "mn": [1800 * math.exp(-((i - 30) / 18.0) ** 2) - 20 for i in range(n)],
-            "mx": [1900 * math.exp(-((i - 30) / 18.0) ** 2) + 20 for i in range(n)]}
+def wave(us=1000000, n=240):
+    """Honour the requested span, as the firmware does: n bins across us microseconds."""
+    dx = us / n
+    out_mn, out_mx = [], []
+    for i in range(n):
+        t = i * dx / 1e6
+        pulse = 1800 * math.exp(-(((t % 0.08) - 0.004) / 0.004) ** 2)
+        out_mn.append(round(pulse - 20, 1))
+        out_mx.append(round(pulse + 20, 1))
+    return {"fs": 9800, "n": n, "x0": -float(us), "dx": dx, "trig": 1, "mn": out_mn, "mx": out_mx}
 
 
 class H(BaseHTTPRequestHandler):
@@ -168,7 +174,8 @@ class H(BaseHTTPRequestHandler):
                 out.append(round(v - 300, 1))
             return self._json({"fs": fs, "n": n, "a": out})
         if u.path == "/api/wave":
-            return self._json(wave())
+            us = int(parse_qs(u.query).get("us", ["1000000"])[0])
+            return self._json(wave(us))
         if u.path == "/api/fold":
             n = 240
             return self._json({"per": 80000, "on": 420, "cyc": 1420, "win": 480.0, "pre": 48.0,

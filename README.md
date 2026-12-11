@@ -432,6 +432,19 @@ device is simply never found, and that failure looks exactly like being out of r
 owns the scanner, asks each registered client whether an advert is theirs, and hands it over;
 clients never touch `NimBLEScan`. The host stays uninitialised until something actually wants it.
 
+### Seeing them together
+
+The Scope tab's **All signals** view overlays the field, the ECG, the optical pulse and an EEG
+channel on one canvas. Every one of those measures something different in units that differ by six
+orders of magnitude, so each trace is scaled to **its own** range and given its own lane - and the
+vertical axis, which would then belong to none of them, is not drawn at all. Each lane's real range
+is printed beside its name in the legend, and the legend is also the control.
+
+What the view is for is **timing and shape**: whether the pulse, the pressure wave and the
+electrical activity line up, and in what order. Each source covers only the time it actually has
+data for - the ECG ring is a second or two, the field window is whatever was asked for - so a trace
+stops where its data runs out rather than being stretched to fill the window.
+
 ### What crosses the link
 
 The controller's page shows the probe's conclusions beside its own, in two sections of the Probe
