@@ -341,6 +341,63 @@ instrument produced them:
 The Live tab plots the **tachogram** - the interval series itself - because a missed beat is
 obvious to a human eye there and invisible in any summary number.
 
+### Muse headband: EEG and optical
+
+`probe/musedrv.cpp` connects to a Muse (MS-01 and its siblings) and takes five EEG channels at
+256 Hz plus three optical channels at 64 Hz. The Muse has no published protocol; what is here is
+the reverse-engineered one that the muse-lsl project documents, written down in `probe/muse.h`
+**with the reasoning rather than as magic numbers** - when a future firmware changes it, the only
+way to tell what broke is to know what each number meant.
+
+Two things about the wire format decide the whole decoder, and they are easy to get wrong in
+opposite directions:
+
+| | layout | trap |
+|---|---|---|
+| EEG | 16-bit index + twelve **12-bit** samples, packed | 16 + 144 = 160 bits exactly, so samples do not land on byte boundaries - two share every three bytes |
+| PPG | 16-bit index + six **24-bit** samples, aligned | **the same 20-byte length**, so the length tells you nothing; only the characteristic does |
+
+A raw EEG sample is 12-bit unsigned centred on 2048 and one count is 0.48828125 µV (2000 µV over
+4096 codes). The tests build packets bit by bit and check both layouts, including that an EEG
+packet parsed as PPG produces plausible numbers - which is exactly why neither is ever guessed at.
+
+Two more things that make the difference between a connection that works and one that is up,
+subscribed and silent:
+
+- **The preset decides which characteristics produce data at all.** `p21` is EEG plus optical on a
+  Muse 2 or S. Sending `d` (start) without choosing one gives a live connection that streams
+  nothing, which reads as a dead headband.
+- **Commands are length-prefixed ASCII**: `[len+1, chars…, '
+']`. Writing the bare string does
+  nothing whatsoever.
+
+`probe/eeg.h` is the analysis. Band powers (delta 1-4, theta 4-8, alpha 8-13, beta 13-30, gamma
+30-44 Hz) with three deliberate choices:
+
+- **A window is required**, and the Hann power correction (1 / 0.375) is applied rather than
+  ignored. Without the window a strong low-frequency component smears across every band above it;
+  without the correction every number is 2.7× low. A test checks a 20 µV sine comes out as 200 µV².
+- **Relative beats absolute.** Band power as a *fraction* of 1-44 Hz is far more stable than
+  microvolts, which depend on contact, hair and how hard the band is pressed on. That is also what
+  the ratios people use (alpha/theta, beta/alpha) are built from.
+- **Quality is decided first, per channel.** A railed, flat or noisy electrode produces a
+  perfectly computable spectrum, so the verdict travels with the numbers in the UI, and the head
+  average uses **only** the channels that were good - averaging a dead electrode in is how a
+  headband that is half off still reports a confident alpha fraction.
+
+Band ratios floor their denominator at a millionth of the total rather than at a fixed epsilon,
+because an absolute floor conflates two opposite situations: a band with no power in it makes the
+ratio enormous, not zero, and returning zero would read as "there is no alpha" when the truth is
+"there is no theta".
+
+### One radio, two devices
+
+`probe/ble.cpp` exists because NimBLE has **one scanner**. Two drivers each calling `start()` on it
+is not two scans - it is one scan whose callback belongs to whoever registered last, so the other
+device is simply never found, and that failure looks exactly like being out of range. So one task
+owns the scanner, asks each registered client whether an advert is theirs, and hands it over;
+clients never touch `NimBLEScan`. The host stays uninitialised until something actually wants it.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's

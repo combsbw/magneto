@@ -17,6 +17,7 @@ CFG = {
             "notch": True, "nhz": 60, "pair": 0},
     "max": {"on": True, "auto": True, "sps": 100, "led": 6.4, "pw": 3, "range": 1, "avg": 2},
     "strap": {"on": True, "name": "Polar H10"},
+    "muse": {"on": True, "ppg": True, "name": "", "preset": "21"},
     "qmc": {"on": True, "mode": 3, "odr": 3, "rng": 2},
 }
 REV = [3]
@@ -60,6 +61,22 @@ def state():
         "stDfa1": 1.08, "stDfa2": 0.86, "stSpec": 1, "stVlf": 410.0, "stLf": 980.0, "stHf": 640.0,
         "stTot": 2030.0, "stLfhf": 1.53, "stLfNu": 0.605, "stHfNu": 0.395,
         "stPkLf": 0.098, "stPkHf": 0.244,
+        "muOn": 1, "muConn": 1, "muPeer": "MuseS-A1B2", "muRssi": -62, "muBat": 73, "muTemp": 29,
+        "muEegHz": 256, "muPpgHz": 64, "muPkts": 18422, "muGood": 4, "muHeadOk": 1,
+        "muHead": [0.31, 0.19, 0.27, 0.17, 0.06], "muHeadAt": 1.42,
+        "muPpgOn": 1, "muIr": 412000, "muRed": 388000, "muPi": 1.12, "muBpm": 63.5, "muBeatOk": 1,
+        "muCh": [
+          {"n": "TP9",  "q": 0, "qt": "good",   "rms": 28.4, "rail": 0.0,  "pk": 10.2,
+           "at": 1.6, "ba": 0.6, "drop": 2,  "rel": [0.30, 0.18, 0.30, 0.16, 0.06]},
+          {"n": "AF7",  "q": 0, "qt": "good",   "rms": 34.1, "rail": 0.0,  "pk": 9.8,
+           "at": 1.3, "ba": 0.8, "drop": 0,  "rel": [0.34, 0.21, 0.24, 0.16, 0.05]},
+          {"n": "AF8",  "q": 3, "qt": "noisy",  "rms": 410.0,"rail": 0.0,  "pk": 50.0,
+           "at": 0.4, "ba": 2.1, "drop": 11, "rel": [0.52, 0.14, 0.09, 0.15, 0.10]},
+          {"n": "TP10", "q": 0, "qt": "good",   "rms": 26.9, "rail": 0.0,  "pk": 10.6,
+           "at": 1.5, "ba": 0.6, "drop": 1,  "rel": [0.29, 0.19, 0.29, 0.17, 0.06]},
+          {"n": "AUX",  "q": 2, "qt": "flat",   "rms": 0.4,  "rail": 0.0,  "pk": 1.0,
+           "at": 0.0, "ba": 0.0, "drop": 0,  "rel": [0.20, 0.20, 0.20, 0.20, 0.20]}
+        ],
         "feHp": 0.0339, "feDiff": 2947, "feCm": 58946, "vcmLo": 0.905, "vcmHi": 3.02, "vcmOk": 1,
     }
 
@@ -110,6 +127,18 @@ class H(BaseHTTPRequestHandler):
                 v += 80 * math.exp(-(((ph - 0.22) / 0.06) ** 2))
                 out.append(round(v, 2))
             return self._json({"fs": fs, "n": n, "a": out})
+        if u.path == "/api/eeg":
+            ch = int(parse_qs(u.query).get("ch", ["0"])[0])
+            n = 512
+            fs = 256.0
+            out = []
+            for i in range(n):
+                tt = i / fs
+                v = 24 * math.sin(2 * math.pi * 10.3 * tt)       # alpha
+                v += 15 * math.sin(2 * math.pi * 3.1 * tt)       # delta
+                v += 6 * math.sin(2 * math.pi * 21.0 * tt)       # beta
+                out.append(round(v, 1))
+            return self._json({"fs": fs, "ch": ch, "n": n, "a": out})
         if u.path == "/api/rr":
             n = 256
             out = []

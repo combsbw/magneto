@@ -5,12 +5,13 @@
 #include <math.h>
 #include <string.h>
 
+#include "ble.h"
 #include "hrm.h"
 #include "hrv.h"
 
-// NimBLE rather than Bluedroid: this board is already running Wi-Fi, a soft AP, ESP-NOW, a
-// continuous DMA ADC and two sensor tasks, and the Bluedroid stack wants about 100 kB more RAM
-// than NimBLE for the same job. BLE stays off until a strap is actually configured.
+// Scanning belongs to the hub (ble.cpp), not here: NimBLE has one scanner, and two drivers each
+// starting it is one scan whose callback belongs to whoever registered last. This file decides
+// which advert is a heart-rate strap and what to do once it is connected.
 static StrapCfg sCfg = {false, ""};
 static StrapCfg sPend;
 static volatile bool sDirty = false;
@@ -21,10 +22,7 @@ static TaskHandle_t sTask = nullptr;
 
 static mg::RrSeries sRr;
 static uint32_t sBeats = 0, sDropped = 0;
-static bool sRadioUp = false;
 
-static NimBLEAdvertisedDevice* sFound = nullptr;
-static volatile bool sHaveFound = false;
 static NimBLEClient* sClient = nullptr;
 static volatile bool sConnected = false;
 static char sPeer[32] = {0};
@@ -54,23 +52,20 @@ static void onHrm(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) 
   }
 }
 
-// ---- scanning and connecting -----------------------------------------------------------------------
-class ScanCb : public NimBLEAdvertisedDeviceCallbacks {
-  void onResult(NimBLEAdvertisedDevice* dev) override {
-    if (sHaveFound) return;
-    if (!dev->isAdvertisingService(NimBLEUUID(mg::BLE_UUID_HRS))) return;
-    // A name filter is how a specific strap is chosen when several are in the room. Empty means
-    // the first heart-rate device that answers - which is right when there is only one.
-    if (sCfg.name[0]) {
-      const std::string n = dev->getName();
-      if (n.find(sCfg.name) == std::string::npos) return;
-    }
-    sFound = new NimBLEAdvertisedDevice(*dev);
-    sHaveFound = true;
-    NimBLEDevice::getScan()->stop();
+// ---- which advert is ours ----------------------------------------------------------------------
+static bool strapWanted() { return sCfg.on; }
+static bool strapConnected() { return sConnected; }
+
+static bool strapMatch(NimBLEAdvertisedDevice* dev) {
+  if (!dev->isAdvertisingService(NimBLEUUID(mg::BLE_UUID_HRS))) return false;
+  // A name filter is how a specific strap is chosen when several are in the room. Empty means the
+  // first heart-rate device that answers - which is right when there is only one.
+  if (sCfg.name[0]) {
+    const std::string n = dev->getName();
+    if (n.find(sCfg.name) == std::string::npos) return false;
   }
-};
-static ScanCb sScanCb;
+  return true;
+}
 
 class ClientCb : public NimBLEClientCallbacks {
   void onDisconnect(NimBLEClient*) override { sConnected = false; }
@@ -86,7 +81,7 @@ static void readBattery(NimBLEClient* c) {
   if (v.size() == 1) sBattery = (uint8_t)v[0];
 }
 
-static bool connectTo(NimBLEAdvertisedDevice* dev) {
+static bool strapAttach(NimBLEAdvertisedDevice* dev) {
   if (!sClient) {
     sClient = NimBLEDevice::createClient();
     sClient->setClientCallbacks(&sClientCb, false);
@@ -171,31 +166,19 @@ static void publish(bool scanning) {
   portEXIT_CRITICAL(&sMux);
 }
 
+static const BleClientSpec kSpec = {"strap", strapWanted, strapMatch, strapAttach, strapConnected};
+
 static void strapTask(void*) {
-  uint32_t statAt = 0, pubAt = 0, scanAt = 0;
-  bool scanning = false;
+  uint32_t statAt = 0, pubAt = 0;
   for (;;) {
     if (sDirty) {
       sDirty = false;
       const bool wasOn = sCfg.on;
       sCfg = sPend;
-      // Switching it off disconnects and stops scanning, but the NimBLE host stays initialised -
-      // the stack does not give its memory back cleanly, and tearing it down and up again is a
-      // better way to find stack bugs than to save RAM. Off means off the air, not unloaded.
+      // Switching it off disconnects and stops the hub looking, but the NimBLE host stays
+      // initialised - the stack does not give its memory back cleanly, and tearing it down and up
+      // again is a better way to find stack bugs than to save RAM. Off means off the air.
       if (!sCfg.on && wasOn && sClient && sConnected) sClient->disconnect();
-      if (sCfg.on && !sRadioUp) {
-        // Starting the radio is deferred until a strap is actually wanted: it costs RAM that the
-        // measurement side would rather have, and most of the time there is no strap.
-        NimBLEDevice::init("magneto-probe");
-        NimBLEDevice::setPower(ESP_PWR_LVL_P9);
-        NimBLEScan* scan = NimBLEDevice::getScan();
-        scan->setAdvertisedDeviceCallbacks(&sScanCb, false);
-        scan->setActiveScan(true);
-        scan->setInterval(100);
-        scan->setWindow(80);
-        sRadioUp = true;
-        Serial.println("strap: bluetooth up, looking for a heart-rate device");
-      }
     }
     if (sClear) {
       sClear = false;
@@ -205,25 +188,11 @@ static void strapTask(void*) {
       recompute();
     }
 
-    if (sCfg.on && sRadioUp) {
-      if (sHaveFound && sFound) {
-        sHaveFound = false;
-        scanning = false;
-        if (!connectTo(sFound)) Serial.println("strap: could not attach to the heart-rate service");
-        delete sFound;
-        sFound = nullptr;
-      } else if (!sConnected && (uint32_t)(millis() - scanAt) > 4000) {
-        scanAt = millis();
-        scanning = true;
-        NimBLEDevice::getScan()->start(3, nullptr, false);
-      }
-    }
-
     const uint32_t now = millis();
     // Once a second: the statistics move on the timescale of beats, and the periodogram is far too
     // much work to do inside a notification callback.
     if ((uint32_t)(now - statAt) >= 1000) { statAt = now; recompute(); }
-    if ((uint32_t)(now - pubAt) >= 250) { pubAt = now; publish(scanning && !sConnected); }
+    if ((uint32_t)(now - pubAt) >= 250) { pubAt = now; publish(bleScanning() && !sConnected); }
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
@@ -232,7 +201,11 @@ static void strapTask(void*) {
 bool strapBegin(const StrapCfg& cfg) {
   sPend = cfg;
   sDirty = true;
-  if (!sTask) xTaskCreatePinnedToCore(strapTask, "strap", 6144, nullptr, 2, &sTask, 1);
+  if (!sTask) {
+    bleRegister(&kSpec);
+    bleStart();
+    xTaskCreatePinnedToCore(strapTask, "strap", 6144, nullptr, 2, &sTask, 1);
+  }
   return true;
 }
 

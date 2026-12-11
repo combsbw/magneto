@@ -17,6 +17,7 @@
  *   ADS1220 / ADS1256 on SPI: unassigned  (SCK / MISO / MOSI / CS / DRDY, also set from the page)
  *   MAX30102 on its own I2C: unassigned   (second peripheral, so it does not share the QMC's bus)
  *   a Bluetooth heart-rate strap (Polar H10 or any standard one) needs no pins - see strap.cpp
+ *   a Muse headband (EEG x5 + PPG) likewise - see musedrv.cpp; ble.cpp owns the one scanner
  *
  * Files: sense.cpp (the DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery), pickup.h
  * (Faraday scaling, leaky integrator, lock-in), pcfg.h (settings), filt.h / fft.h / sclock.h (DSP),
@@ -38,6 +39,8 @@
 #include "adsdrv.h"
 #include "maxdrv.h"
 #include "strap.h"
+#include "musedrv.h"
+#include "eeg.h"
 #include "ppg.h"
 #include "pcfg.h"
 #include "link.h"
@@ -103,6 +106,12 @@ static void applyHardware() {
   st.on = cfg.strap.on;
   snprintf(st.name, sizeof st.name, "%s", cfg.strap.name);
   strapBegin(st);
+  MuseCfg mu;
+  mu.on = cfg.muse.on;
+  mu.ppg = cfg.muse.ppg;
+  snprintf(mu.name, sizeof mu.name, "%s", cfg.muse.name);
+  snprintf(mu.preset, sizeof mu.preset, "%s", cfg.muse.preset);
+  museBegin(mu);
   qcfg.on = cfg.qmc.on;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
@@ -116,7 +125,7 @@ static void applyHardware() {
 // and a flash write inside the sampler's stride is what made the controller trip its own probe
 // watchdog mid-treatment.
 static void cfgSaveNow() {
-  char doc[1024];
+  char doc[1536];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   if (n > 0 && n < (int)sizeof doc) prefs.putBytes("cfg", doc, (size_t)n);
   cfgDirty = false;
@@ -232,6 +241,24 @@ static void handleState() {
   maxCopy(x);
   StrapSnap st;
   strapCopy(st);
+  MuseSnap mu;
+  museCopy(mu);
+  // Five EEG channels, each with its own verdict: a headband half off still produces a perfectly
+  // computable spectrum on the electrode that fell off, so the quality travels with the numbers.
+  char muCh[640];
+  {
+    int p = 0;
+    muCh[0] = 0;
+    for (int i = 0; i < mg::MUSE_EEG_CH; i++) {
+      const MuseChan& c = mu.ch[i];
+      p += snprintf(muCh + p, sizeof muCh - p,
+        "%s{\"n\":\"%s\",\"q\":%u,\"qt\":\"%s\",\"rms\":%.1f,\"rail\":%.3f,\"pk\":%.1f,"
+        "\"at\":%.2f,\"ba\":%.2f,\"drop\":%lu,\"rel\":[%.4f,%.4f,%.4f,%.4f,%.4f]}",
+        i ? "," : "", mg::museEegName(i), (unsigned)c.quality, mg::eegQualityName(c.quality),
+        c.rmsUv, c.railedFrac, c.peakHz, c.alphaTheta, c.betaAlpha, (unsigned long)c.drops,
+        c.bandRel[0], c.bandRel[1], c.bandRel[2], c.bandRel[3], c.bandRel[4]);
+    }
+  }
   // The front end the page draws is computed here, from the same code the tests cover, rather than
   // mirrored in JavaScript - one implementation, so the drawing and the firmware cannot disagree.
   const mg::BioPreset bp = mg::bioPreset(cfg.ads.kind);
@@ -239,7 +266,7 @@ static void handleState() {
   float vcmLo = 0, vcmHi = 0;
   const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
                                       bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
-  char buf[4096];
+  char buf[5632];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -271,7 +298,12 @@ static void handleState() {
     "\"stRr\":%.0f,\"stMeanRr\":%.0f,\"stSdnn\":%.1f,\"stRmssd\":%.1f,\"stPnn\":%.3f,"
     "\"stDfa1\":%.3f,\"stDfa2\":%.3f,\"stSpec\":%d,\"stVlf\":%.1f,\"stLf\":%.1f,\"stHf\":%.1f,"
     "\"stTot\":%.1f,\"stLfhf\":%.2f,\"stLfNu\":%.3f,\"stHfNu\":%.3f,"
-    "\"stPkLf\":%.3f,\"stPkHf\":%.3f}",
+    "\"stPkLf\":%.3f,\"stPkHf\":%.3f,"
+    "\"muOn\":%d,\"muConn\":%d,\"muPeer\":\"%s\",\"muRssi\":%d,\"muBat\":%.0f,\"muTemp\":%.0f,"
+    "\"muEegHz\":%.0f,\"muPpgHz\":%.0f,\"muPkts\":%lu,\"muGood\":%d,\"muHeadOk\":%d,"
+    "\"muHead\":[%.4f,%.4f,%.4f,%.4f,%.4f],\"muHeadAt\":%.2f,"
+    "\"muPpgOn\":%d,\"muIr\":%lu,\"muRed\":%lu,\"muPi\":%.3f,\"muBpm\":%.1f,\"muBeatOk\":%d,"
+    "\"muCh\":[%s]}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -308,7 +340,12 @@ static void handleState() {
     (unsigned long)st.beats, (unsigned long)st.dropped, st.rrCount,
     st.lastRrMs, st.meanRrMs, st.sdnnMs, st.rmssdMs, st.pnn50,
     st.dfa1, st.dfa2, st.specOk ? 1 : 0, st.vlf, st.lf, st.hf,
-    st.total, st.lfhf, st.lfNu, st.hfNu, st.peakLfHz, st.peakHfHz);
+    st.total, st.lfhf, st.lfNu, st.hfNu, st.peakLfHz, st.peakHfHz,
+    mu.on ? 1 : 0, mu.connected ? 1 : 0, mu.peer, mu.rssi, mu.battery, mu.tempC,
+    mu.eegHz, mu.ppgHz, (unsigned long)mu.packets, mu.goodChans, mu.headOk ? 1 : 0,
+    mu.headRel[0], mu.headRel[1], mu.headRel[2], mu.headRel[3], mu.headRel[4], mu.headAlphaTheta,
+    mu.ppgOn ? 1 : 0, (unsigned long)mu.ppgIr, (unsigned long)mu.ppgRed,
+    mu.ppgPerfusionPct, mu.ppgBpm, mu.ppgBeatOk ? 1 : 0, muCh);
   sendJson(200, buf);
 }
 
@@ -371,7 +408,7 @@ static void handleFold() {
 }
 
 static void handleConfigGet() {
-  char doc[1024];
+  char doc[1536];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   sendJson(200, (n > 0 && n < (int)sizeof doc) ? doc : "{}");
 }
@@ -441,6 +478,21 @@ static void handleRr() {
   sendJson(200, out);
 }
 
+// One EEG channel's raw trace. Microvolts, newest last.
+static void handleEeg() {
+  const int ch = server.hasArg("ch") ? server.arg("ch").toInt() : 0;
+  static float buf[512];
+  float fs = 0;
+  const int n = museWave(ch, buf, 512, &fs);
+  const size_t cap = 120 + (size_t)n * 10;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"fs\":%.0f,\"ch\":%d,\"n\":%d,\"a\":[", fs, ch, n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", buf[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -474,6 +526,7 @@ static void handleCmd() {
   else if (c == "adclear") adsClearStats();
   else if (c == "oxclear") maxClearStats();
   else if (c == "stclear") strapClear();
+  else if (c == "muclear") museClear();
   else if (c == "adkind") {
     // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
     // all move together, which is the entire point of a preset.
@@ -538,6 +591,7 @@ void setup() {
   server.on("/api/bio", HTTP_GET, handleBio);
   server.on("/api/ox", HTTP_GET, handleOx);
   server.on("/api/rr", HTTP_GET, handleRr);
+  server.on("/api/eeg", HTTP_GET, handleEeg);
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.onNotFound([]() {
     if (radioSta) { server.send(404, "text/plain", "not found"); return; }

@@ -79,6 +79,15 @@ struct StrapUi {
   char name[24];
 };
 
+// A Muse headband. Like the strap it needs no pins. The preset decides which characteristics
+// produce data at all - "21" is EEG plus the optical channels on a Muse 2 or S - and a connection
+// made without choosing one is up, subscribed and silent.
+struct MuseUi {
+  bool on, ppg;
+  char name[24];
+  char preset[8];
+};
+
 struct ProbeCfg {
   ProbePins pins;
   PickupUi pk;
@@ -86,6 +95,7 @@ struct ProbeCfg {
   AdsUi ads;
   MaxUi max;
   StrapUi strap;
+  MuseUi muse;
 
   void setDefaults() {
     pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1, -1, -1};
@@ -94,6 +104,7 @@ struct ProbeCfg {
     ads = AdsUi{ADS_NONE, BIO_ECG, 0.f, 0.f, 2.048f, true, true, 60, 0};
     max = MaxUi{false, true, 100.f, 6.4f, 3, 1, 2};
     strap = StrapUi{false, ""};
+    muse = MuseUi{false, true, "", "21"};
   }
 
   // The DSP's view of the same numbers (pickup.h works in m^2 and in coil volts).
@@ -137,6 +148,15 @@ struct PCfgCtx {
   ProbeCfg* c;
   bool sawPickup, sawExc, sawAds, sawMax;   // absent means "this board has not got one"
 };
+
+// Truncate rather than overrun: the page can send any name a person typed.
+inline void pcfgCopyStr(char* dst, size_t cap, const char* src) {
+  if (!dst || !cap) return;
+  size_t n = src ? strlen(src) : 0;
+  if (n >= cap) n = cap - 1;
+  if (n) memcpy(dst, src, n);
+  dst[n] = 0;
+}
 
 inline float pClampF(double v, float lo, float hi) {
   float f = (float)v;
@@ -224,12 +244,15 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
   if (!strncmp(path, "strap.", 6)) {
     const char* k = path + 6;
     if (!strcmp(k, "on")) { if (!isStr) c.strap.on = num != 0; }
-    else if (!strcmp(k, "name") && isStr && str) {
-      size_t sn = strlen(str);
-      if (sn >= sizeof c.strap.name) sn = sizeof c.strap.name - 1;
-      memcpy(c.strap.name, str, sn);
-      c.strap.name[sn] = 0;
-    }
+    else if (!strcmp(k, "name") && isStr && str) pcfgCopyStr(c.strap.name, sizeof c.strap.name, str);
+    return;
+  }
+  if (!strncmp(path, "muse.", 5)) {
+    const char* k = path + 5;
+    if (!strcmp(k, "on")) { if (!isStr) c.muse.on = num != 0; }
+    else if (!strcmp(k, "ppg")) { if (!isStr) c.muse.ppg = num != 0; }
+    else if (!strcmp(k, "name") && isStr && str) pcfgCopyStr(c.muse.name, sizeof c.muse.name, str);
+    else if (!strcmp(k, "preset") && isStr && str) pcfgCopyStr(c.muse.preset, sizeof c.muse.preset, str);
     return;
   }
   if (!strncmp(path, "qmc.", 4)) {
@@ -290,6 +313,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     "\"intref\":%s,\"notch\":%s,\"nhz\":%u,\"pair\":%u},"
     "\"max\":{\"on\":%s,\"auto\":%s,\"sps\":%.0f,\"led\":%.2f,\"pw\":%u,\"range\":%u,\"avg\":%u},"
     "\"strap\":{\"on\":%s,\"name\":\"%s\"},"
+    "\"muse\":{\"on\":%s,\"ppg\":%s,\"name\":\"%s\",\"preset\":\"%s\"},"
     "\"qmc\":{\"on\":%s,\"mode\":%u,\"odr\":%u,\"rng\":%u}}",
     c.pins.hallC, c.pins.hallP, c.pins.thC, c.pins.thF, c.pins.pickup, c.pins.exc,
     c.pins.sda, c.pins.scl, c.pins.aSck, c.pins.aMiso, c.pins.aMosi, c.pins.aCs, c.pins.aDrdy,
@@ -301,6 +325,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     c.max.on ? "true" : "false", c.max.autoLed ? "true" : "false", c.max.sps, c.max.ledMa,
     (unsigned)c.max.pw, (unsigned)c.max.range, (unsigned)c.max.avg,
     c.strap.on ? "true" : "false", c.strap.name,
+    c.muse.on ? "true" : "false", c.muse.ppg ? "true" : "false", c.muse.name, c.muse.preset,
     c.qmc.on ? "true" : "false", (unsigned)c.qmc.mode, (unsigned)c.qmc.odr, (unsigned)c.qmc.rng);
 }
 

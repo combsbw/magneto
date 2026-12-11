@@ -20,6 +20,8 @@
 #include "../probe/ppg.h"
 #include "../probe/hrm.h"
 #include "../probe/hrv.h"
+#include "../probe/muse.h"
+#include "../probe/eeg.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -886,6 +888,157 @@ static void testHrv() {
   CHECK(!mg::hrvSpectrum(hfSeries, 10).ok);
 }
 
+// Build a Muse EEG packet by hand: 16-bit index then twelve 12-bit samples, big-endian and tightly
+// packed, so two samples share every three bytes. The packing IS the thing being tested - reading
+// these as bytes or as 16-bit words gives numbers that look like a signal.
+static void museBuildEeg(uint8_t* out, uint16_t index, const uint16_t* v12) {
+  out[0] = (uint8_t)(index >> 8);
+  out[1] = (uint8_t)index;
+  for (int pair = 0; pair < 6; pair++) {
+    const uint16_t a = v12[pair * 2] & 0x0FFF, b = v12[pair * 2 + 1] & 0x0FFF;
+    out[2 + pair * 3] = (uint8_t)(a >> 4);
+    out[3 + pair * 3] = (uint8_t)(((a & 0x0F) << 4) | (b >> 8));
+    out[4 + pair * 3] = (uint8_t)(b & 0xFF);
+  }
+}
+
+static void testMuse() {
+  // ---- commands ----
+  // The control characteristic takes [len+1, chars..., '\n']. Writing the bare string connects
+  // fine and streams nothing, which is a confusing way to look alive.
+  uint8_t cmd[16];
+  int n = mg::museCmdStart(cmd, sizeof cmd);
+  CHECK(n == 3 && cmd[0] == 0x02 && cmd[1] == 'd' && cmd[2] == 0x0A);
+  n = mg::museCmdHalt(cmd, sizeof cmd);
+  CHECK(n == 3 && cmd[1] == 'h');
+  n = mg::museCmdKeepAlive(cmd, sizeof cmd);
+  CHECK(n == 3 && cmd[1] == 'k');
+  n = mg::museCmdPreset("21", cmd, sizeof cmd);
+  CHECK(n == 5 && cmd[0] == 0x04 && cmd[1] == 'p' && cmd[2] == '2' && cmd[3] == '1' && cmd[4] == 0x0A);
+  CHECK(mg::museCmd("toolongforthisbuffer", cmd, 4) == 0);
+
+  // ---- EEG ----
+  uint8_t pkt[20];
+  const uint16_t vals[12] = {0, 1, 2047, 2048, 2049, 4095, 1024, 3072, 100, 200, 300, 400};
+  museBuildEeg(pkt, 0x1234, vals);
+  mg::MuseEegPacket e;
+  CHECK(mg::museEegParse(pkt, 20, e));
+  CHECK(e.index == 0x1234);
+  for (int i = 0; i < 12; i++) CHECK(e.raw[i] == vals[i]);
+  // 12-bit unsigned centred on 2048, one count is 0.48828125 uV (2000 uV over 4096 codes).
+  CHECK(e.uv[3] == 0.f);                                        // exactly mid-scale is zero
+  CHECK(near(e.uv[4], 0.48828125, 1e-6));                       // one count above
+  CHECK(near(e.uv[0], -2048.0 * 0.48828125, 1e-3));             // the bottom end
+  CHECK(near(e.uv[5], 2047.0 * 0.48828125, 1e-3));              // the top
+  // A packet one byte short is not a packet with a zero in it.
+  CHECK(!mg::museEegParse(pkt, 19, e));
+  CHECK(!mg::museEegParse(nullptr, 20, e));
+  // Railed codes are an electrode that has come off, not a small signal.
+  CHECK(mg::museEegRailed(0) && mg::museEegRailed(4095) && !mg::museEegRailed(2048));
+
+  // ---- PPG ----
+  // The SAME 20-byte length, an entirely different layout: six 24-bit samples, byte aligned. Only
+  // the characteristic says which is which, so a decoder that guesses from the length is wrong.
+  uint8_t ppg[20] = {0x00, 0x07,
+                     0x01, 0x02, 0x03,  0xFF, 0xFF, 0xFF,  0x00, 0x00, 0x00,
+                     0x12, 0x34, 0x56,  0x00, 0x80, 0x00,  0x0A, 0x0B, 0x0C};
+  mg::MusePpgPacket pp;
+  CHECK(mg::musePpgParse(ppg, 20, pp));
+  CHECK(pp.index == 7);
+  CHECK(pp.v[0] == 0x010203);
+  CHECK(pp.v[1] == 0xFFFFFF);
+  CHECK(pp.v[2] == 0);
+  CHECK(pp.v[3] == 0x123456);
+  CHECK(pp.v[4] == 0x008000);
+  CHECK(!mg::musePpgParse(ppg, 19, pp));
+  // An EEG packet parsed as PPG gives numbers, which is exactly why the two are never guessed at.
+  CHECK(mg::musePpgParse(pkt, 20, pp));
+
+  // ---- telemetry ----
+  const uint8_t tel[10] = {0x00, 0x05, 0x6A, 0x00, 0x01, 0x90, 0x08, 0x00, 0x00, 0x1B};
+  mg::MuseTelemetry t;
+  CHECK(mg::museTelemetryParse(tel, 10, t));
+  CHECK(t.index == 5);
+  CHECK(near(t.batteryPct, 27136.0 / 512.0, 0.01));             // 0x6A00 / 512 = 53%
+  CHECK(near(t.fuelMv, 400.0 * 2.2, 0.01));
+  CHECK(t.tempC == 27);
+  CHECK(!mg::museTelemetryParse(tel, 9, t));
+
+  // ---- packet accounting ----
+  // The index counts packets and wraps at 16 bits. A gap means notifications were dropped, which
+  // matters because the band powers are computed against a rate that assumes none were.
+  CHECK(mg::museGap(10, 11, true) == 0);
+  CHECK(mg::museGap(10, 14, true) == 3);
+  CHECK(mg::museGap(65535, 0, true) == 0);                      // the wrap is not a gap
+  CHECK(mg::museGap(65534, 2, true) == 3);
+  CHECK(mg::museGap(10, 99, false) == 0);                       // nothing to compare against yet
+}
+
+static void testEeg() {
+  const int N = 512;
+  const float fs = 256.f;
+  static float x[512], re[512], im[512];
+
+  // ---- a pure alpha rhythm lands in alpha, and nowhere else ----
+  for (int i = 0; i < N; i++) x[i] = 20.f * sinf(2.f * (float)M_PI * 10.f * i / fs);
+  mg::EegBands b = mg::eegAnalyse(x, N, fs, re, im);
+  CHECK(b.ok);
+  CHECK(b.rel[mg::EEG_ALPHA] > 0.9f);
+  CHECK(b.rel[mg::EEG_DELTA] < 0.05f && b.rel[mg::EEG_BETA] < 0.05f);
+  CHECK(near(b.peakHz, 10.0, 0.6));
+  // A 20 uV peak sine is 200 uV^2 of power. The Hann correction is what makes this come out right
+  // instead of 2.7x low.
+  CHECK(near(b.uv2[mg::EEG_ALPHA], 200.0, 30.0));
+  CHECK(near(b.rmsUv, 20.0 / 1.41421356, 0.3));
+  // Relative powers are a partition of the 1-44 Hz total.
+  float sum = 0;
+  for (int i = 0; i < mg::EEG_BANDS; i++) sum += b.rel[i];
+  CHECK(near(sum, 1.0, 0.02));
+
+  // ---- the ratios move the way they are supposed to ----
+  for (int i = 0; i < N; i++)
+    x[i] = 20.f * sinf(2.f * (float)M_PI * 10.f * i / fs) + 40.f * sinf(2.f * (float)M_PI * 6.f * i / fs);
+  mg::EegBands th = mg::eegAnalyse(x, N, fs, re, im);
+  CHECK(th.rel[mg::EEG_THETA] > th.rel[mg::EEG_ALPHA]);
+  // 20 uV against 40 uV is 400 vs 1600 uV^2, so the ratio is exactly a quarter - which is also a
+  // check that the Hann power correction is right, since it cancels in a ratio only if applied.
+  CHECK(near(th.alphaTheta, 0.25, 0.02));
+  // With no theta at all the ratio is ENORMOUS, not zero: a band with nothing in it must not read
+  // as "there is no alpha". It is capped rather than left to divide by almost-nothing.
+  CHECK(b.alphaTheta > 100.f);
+  CHECK(b.alphaTheta <= mg::EEG_RATIO_MAX);
+  CHECK(b.alphaTheta > th.alphaTheta);
+  // The one honest zero is "no spectrum at all".
+  CHECK(mg::eegRatio(5.f, 0.f, 0.f) == 0.f);
+
+  // ---- a DC offset belongs to nobody ----
+  // Without removing it first, a steady level lands entirely in delta and swamps everything.
+  for (int i = 0; i < N; i++) x[i] = 500.f + 20.f * sinf(2.f * (float)M_PI * 10.f * i / fs);
+  mg::EegBands dc = mg::eegAnalyse(x, N, fs, re, im);
+  CHECK(dc.rel[mg::EEG_ALPHA] > 0.9f);
+  CHECK(near(dc.uv2[mg::EEG_ALPHA], b.uv2[mg::EEG_ALPHA], b.uv2[mg::EEG_ALPHA] * 0.1));
+
+  // ---- too short a window gets no answer, not a bad one ----
+  CHECK(!mg::eegAnalyse(x, 32, fs, re, im).ok);
+  CHECK(!mg::eegAnalyse(x, N, 0.f, re, im).ok);
+
+  // ---- band edges ----
+  float lo = 0, hi = 0;
+  mg::eegBandRange(mg::EEG_ALPHA, &lo, &hi);
+  CHECK(lo == 8.f && hi == 13.f);
+  mg::eegBandRange(mg::EEG_GAMMA, &lo, &hi);
+  CHECK(hi == 44.f);
+  CHECK(strcmp(mg::eegBandName(mg::EEG_THETA), "theta") == 0);
+
+  // ---- quality is decided before anything is reported from the channel ----
+  // All three failure modes produce a perfectly computable spectrum, which is the whole problem.
+  CHECK(mg::eegQuality(0.f, 25.f) == mg::EEG_GOOD);
+  CHECK(mg::eegQuality(0.10f, 25.f) == mg::EEG_RAILED);
+  CHECK(mg::eegQuality(0.f, 0.4f) == mg::EEG_FLAT);
+  CHECK(mg::eegQuality(0.f, 900.f) == mg::EEG_NOISY);
+  CHECK(strcmp(mg::eegQualityName(mg::EEG_FLAT), "flat") == 0);
+}
+
 static void testProbeCfg() {
   mg::ProbeCfg c;
   bool pinsOk = true;
@@ -956,6 +1109,9 @@ static void testProbeCfg() {
   const char* longName = "{\"strap\":{\"name\":\"0123456789012345678901234567890123456789\"}}";
   CHECK(mg::pcfgFromJson(longName, strlen(longName), c, &pinsOk));
   CHECK(strlen(c.strap.name) == sizeof(c.strap.name) - 1);
+  const char* longPreset = "{\"muse\":{\"preset\":\"012345678901234567890\"}}";
+  CHECK(mg::pcfgFromJson(longPreset, strlen(longPreset), c, &pinsOk));
+  CHECK(strlen(c.muse.preset) == sizeof(c.muse.preset) - 1);
 
   CHECK(!mg::pcfgFromJson("{nope", 5, c, &pinsOk));
 
@@ -998,7 +1154,8 @@ static void testProbeCfg() {
   w.ads = mg::AdsUi{mg::ADS_1220, mg::BIO_EEG, 64.f, 330.f, 2.048f, true, true, 50, 1};
   w.max = mg::MaxUi{true, false, 400.f, 12.5f, 2, 3, 4};
   w.strap = mg::StrapUi{true, "Polar H10 035AD23E"};
-  char doc2[1024];
+  w.muse = mg::MuseUi{true, false, "Muse-ABCD", "20"};
+  char doc2[1536];
   const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
   CHECK(wrote > 0 && wrote < (int)sizeof doc2);
   mg::ProbeCfg r;
@@ -1015,6 +1172,8 @@ static void testProbeCfg() {
   CHECK(near(r.ads.vref, 2.048, 1e-4));
   CHECK(r.max.on && !r.max.autoLed && r.max.sps == 400.f);
   CHECK(r.strap.on && strcmp(r.strap.name, "Polar H10 035AD23E") == 0);
+  CHECK(r.muse.on && !r.muse.ppg);
+  CHECK(strcmp(r.muse.name, "Muse-ABCD") == 0 && strcmp(r.muse.preset, "20") == 0);
   CHECK(near(r.max.ledMa, 12.5, 0.01) && r.max.pw == 2 && r.max.range == 3 && r.max.avg == 4);
 }
 
@@ -1325,6 +1484,8 @@ int main() {
   testPpg();
   testHrm();
   testHrv();
+  testMuse();
+  testEeg();
   testConfig();
   testGh();
   if (failures) {

@@ -313,6 +313,20 @@ details.fold>div{padding-bottom:11px}
 .fields label{font-size:11.5px;color:var(--mut);display:block;margin-bottom:3px}
 .fields .num,.fields select.txt,.fields input.txt{width:100%}
 .fields .u{font-size:11px;color:var(--mut);margin-top:2px}
+/* one row per electrode: name, verdict, then the band split as a single stacked bar - five
+   numbers in a column of figures is unreadable, five widths is not */
+.chrow{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
+.chrow:last-child{border-bottom:0}
+.chrow .nm{width:48px;font-weight:600;font-size:12.5px}
+.chrow .q{width:52px;font-size:11px}
+.chrow .rms{width:62px;font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums;text-align:right}
+.chrow .bar{flex:1;display:flex;height:16px;border-radius:5px;overflow:hidden;background:var(--card2);min-width:90px}
+.chrow .bar i{display:block;height:100%}
+.chrow.bad .bar{opacity:.3}
+.chrow.bad .nm{color:var(--mut)}
+.bandkey{display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-top:6px}
+.bandkey span{display:flex;align-items:center;gap:4px}
+.bandkey i{width:9px;height:9px;border-radius:2px;display:block}
 .wire{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px;margin-top:10px;overflow-x:auto}
 .wire svg{display:block;min-width:430px;width:100%;height:auto}
 .wire text{font:10px -apple-system,system-ui;fill:var(--mut)}
@@ -439,6 +453,19 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="stNote"></div>
   </div>
 
+  <div class="card hide" id="muCard">
+    <h2>Headband <span class="sp"></span><span class="small mut mono" id="muSrc"></span></h2>
+    <div class="tiles" id="muTiles"></div>
+    <div class="note warn hide mt8" id="muWarn"></div>
+    <div id="muChans" class="mt8"></div>
+    <div class="chbar mt8">
+      <div class="seg" id="muChSel"></div>
+    </div>
+    <div class="ch h160"><canvas id="chEeg"></canvas><div class="cap" id="eegCap"></div></div>
+    <div class="chips mt8"><button class="chip" id="muClr">Clear counters</button></div>
+    <div class="note small mt8" id="muNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -529,6 +556,14 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8">Any device implementing the standard Heart Rate service works; the
       name is a substring, for when more than one is in the room. Bluetooth stays switched off
       until this is enabled - it costs RAM the measurement side would rather have.</div>
+  </div>
+
+  <div class="card">
+    <h2>Headband</h2>
+    <div class="fields" id="muFields"></div>
+    <div class="note small mt8">The preset decides which characteristics produce data <b>at all</b>;
+      "21" is EEG plus the optical channels on a Muse 2 or S. A connection made without choosing one
+      is up, subscribed and completely silent, which reads as a dead headband.</div>
   </div>
 
   <div class="card">
@@ -696,7 +731,7 @@ const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
 
 let ST=null,fails=0;
 const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,
-  bio:null,ox:null,rr:null};
+  bio:null,ox:null,rr:null,eeg:null};
 function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
@@ -781,6 +816,15 @@ function buildSettings(){
     '<option value="1">on</option></select></div>'+
     '<div><label>Match this name</label><input class="txt" type="text" maxlength="23" data-st="name">'+
     '<div class="u">substring, blank = the first one found</div></div>';
+  $('#muFields').innerHTML=
+    '<div><label>Muse headband</label><select class="txt" data-mu="on"><option value="0">off</option>'+
+    '<option value="1">on</option></select></div>'+
+    '<div><label>Match this name</label><input class="txt" type="text" maxlength="23" data-mu="name">'+
+    '<div class="u">substring, blank = the first one found</div></div>'+
+    '<div><label>Preset</label><input class="txt" type="text" maxlength="7" data-mu="preset">'+
+    '<div class="u">21 = EEG + optical</div></div>'+
+    '<div><label>Optical channels</label><select class="txt" data-mu="ppg"><option value="1">on</option>'+
+    '<option value="0">off</option></select></div>';
   $('#qmcFields').innerHTML=
     '<div><label>Fitted</label><select class="txt" data-qmc="on"><option value="1">yes</option>'+
     '<option value="0">no</option></select></div>'+
@@ -830,6 +874,12 @@ function buildSettings(){
   $('#stFields').addEventListener('input',e=>{
     const el=e.target.closest('input[data-st]');if(!el)return;
     CFG.strap.name=el.value;cfgTouch();});
+  $('#muFields').addEventListener('change',e=>{
+    const el=e.target.closest('select[data-mu]');if(!el)return;
+    CFG.muse[el.dataset.mu]=el.value==='1';cfgTouch();});
+  $('#muFields').addEventListener('input',e=>{
+    const el=e.target.closest('input[data-mu]');if(!el)return;
+    CFG.muse[el.dataset.mu]=el.value;cfgTouch();});
   $('#qmcFields').addEventListener('change',e=>{
     const el=e.target.closest('[data-qmc]');if(!el)return;
     CFG.qmc[el.dataset.qmc]=el.dataset.qmc==='on'?(el.value==='1'):Number(el.value);
@@ -857,6 +907,10 @@ function fillSettings(){
   $$('[data-st]').forEach(el=>{
     if(el===document.activeElement)return;
     el.value=el.dataset.st==='on'?(CFG.strap.on?'1':'0'):(CFG.strap.name||'');});
+  $$('[data-mu]').forEach(el=>{
+    if(el===document.activeElement)return;
+    const k=el.dataset.mu,v=CFG.muse[k];
+    el.value=(k==='on'||k==='ppg')?(v?'1':'0'):(v||'');});
   $$('[data-qmc]').forEach(el=>{
     if(el===document.activeElement)return;
     const k=el.dataset.qmc;
@@ -1199,6 +1253,89 @@ function rrDraw(){
   $('#rrCap').textContent='interval, ms · '+r.n+' beats · a doubled point is a missed beat';
 }
 
+const BANDS=['delta','theta','alpha','beta','gamma'];
+const BANDC=['--acc2','--warn','--acc','--good','--mut'];
+function bandKeyHtml(){
+  return '<div class="bandkey">'+BANDS.map((b,i)=>
+    '<span><i style="background:'+cssVar(BANDC[i])+'"></i>'+b+'</span>').join('')+'</div>';
+}
+
+function renderMuse(){
+  const s=ST,card=$('#muCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.muOn);
+  if(!s.muOn)return;
+  const conn=!!s.muConn;
+  $('#muSrc').textContent=conn?(s.muPeer||'connected'):'not connected';
+  $('#muSrc').style.color=conn?'':'var(--mut)';
+
+  const t=[
+    tileHtml('Electrodes',String(s.muGood||0)+' of 5','good','making contact'),
+    tileHtml('EEG rate',fmt(s.muEegHz,0),'/s','measured, not assumed'),
+    tileHtml('Battery',s.muBat>0?fmt(s.muBat,0):'—','%',s.muTemp>0?fmt(s.muTemp,0)+' °C':'')];
+  if(s.muHeadOk){
+    t.push(tileHtml('Alpha',fmt(s.muHead[2]*100,0),'%','of 1-44 Hz, good channels'));
+    t.push(tileHtml('Theta',fmt(s.muHead[1]*100,0),'%',''));
+    t.push(tileHtml('Alpha / theta',fmt(s.muHeadAt,2),'','across the head'));
+  }
+  if(s.muPpgOn){
+    t.push(tileHtml('Optical pulse',s.muBeatOk?fmt(s.muBpm,0):'—','bpm',
+      'perfusion '+fmt(s.muPi,2)+'%'));
+  }
+  $('#muTiles').innerHTML=t.join('');
+
+  // per channel: the verdict travels with the numbers, because a railed electrode produces a
+  // perfectly computable spectrum and averaging it in is how a half-off headband reads confident
+  const ch=s.muCh||[];
+  $('#muChans').innerHTML=ch.map(c=>{
+    const good=Number(c.q)===0;
+    const bars=BANDS.map((b,i)=>'<i style="width:'+(c.rel[i]*100).toFixed(1)+'%;background:'+
+      cssVar(BANDC[i])+'"></i>').join('');
+    return '<div class="chrow'+(good?'':' bad')+'">'+
+      '<span class="nm">'+c.n+'</span>'+
+      '<span class="q" style="color:'+(good?'var(--good)':'var(--bad)')+'">'+c.qt+'</span>'+
+      '<span class="bar">'+bars+'</span>'+
+      '<span class="rms">'+fmt(c.rms,0)+' µV</span></div>';
+  }).join('')+(ch.length?bandKeyHtml():'');
+
+  // channel selector for the trace
+  const sel=$('#muChSel');
+  if(sel.children.length!==ch.length&&ch.length){
+    sel.innerHTML=ch.map((c,i)=>'<button data-ch="'+i+'"'+(i===MUCH?' class="on"':'')+'>'+c.n+'</button>').join('');
+  }
+
+  const w=$('#muWarn');
+  let warn='';
+  if(!conn)warn='<b>Looking for a headband.</b> Switch it on and keep it near the probe - it has to '+
+    'not already be paired with a phone.';
+  else if(!s.muGood)warn='<b>No electrode is making contact.</b> Every channel is railed, flat or '+
+    'noisy. Wet the contacts behind the ears, push hair out of the way, and sit still.';
+  else if(s.muEegHz>0&&s.muEegHz<200)warn='<b>Samples are being dropped.</b> The headband sends 256 '+
+    'a second per channel and '+fmt(s.muEegHz,0)+' are arriving - the band powers below are '+
+    'computed against a rate that is not the rate.';
+  else if(s.muGood<3)warn='<b>Only '+s.muGood+' of 5 electrodes are good.</b> The head average uses '+
+    'those only, so it is not really a head average.';
+  w.innerHTML=warn;
+  w.classList.toggle('hide',!warn);
+
+  $('#muNote').innerHTML='Band powers are shown as a <b>fraction</b> of 1-44 Hz rather than in '+
+    'microvolts, because absolute amplitude depends on contact, hair and how hard the band is '+
+    'pressed on, while the split between bands is far more stable. A channel\'s verdict is decided '+
+    'before anything is reported from it: a railed or flat electrode still produces a perfectly '+
+    'computable spectrum, and the head average uses only the channels that were good.';
+}
+
+let MUCH=0;
+function eegDraw(){
+  const r=SCOPE.eeg;const cv=$('#chEeg');
+  if(!r||!r.n){drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
+    $('#eegCap').textContent='no samples';return;}
+  drawChart(cv,{n:r.n,series:[{ys:r.a,color:cssVar('--acc')}],
+    x0:-r.n/(r.fs||256),x1:0,xu:'s'});
+  const nm=(ST&&ST.muCh&&ST.muCh[r.ch])?ST.muCh[r.ch].n:('ch '+r.ch);
+  $('#eegCap').textContent=nm+' · µV · '+fmt(r.fs,0)+' /s';
+}
+
 function renderPick(){
   const s=ST,card=$('#pickCard');
   if(!s){card.classList.add('hide');return;}
@@ -1351,6 +1488,11 @@ $('#pickClr').onclick=()=>cmd('pkclear');
 $('#bioClr').onclick=()=>cmd('adclear');
 $('#oxClr').onclick=()=>cmd('oxclear');
 $('#stClr').onclick=()=>cmd('stclear');
+$('#muClr').onclick=()=>cmd('muclear');
+$('#muChSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  MUCH=Number(b.dataset.ch);
+  $$('#muChSel button').forEach(x=>x.classList.toggle('on',x===b));
+  CHS.delete($('#chEeg'));});
 $('#bioKind').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
   $$('#bioKind button').forEach(x=>x.classList.toggle('on',x===b));
   if(CFG){CFG.ads.kind=Number(b.dataset.k);CFG.ads.gain=0;CFG.ads.sps=0;}
@@ -1385,7 +1527,7 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();renderStrap();
+  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();renderStrap();renderMuse();
   // The front end's own trace, only while its card is on screen.
   if(ST&&ST.adChip&&TAB==='live'){
     const r=await apiQuiet('/api/bio');
@@ -1401,6 +1543,11 @@ async function tick(){
     const r=await apiQuiet('/api/rr');
     if(r)SCOPE.rr=r;
     rrDraw();
+  }
+  if(ST&&ST.muOn&&TAB==='live'){
+    const r=await apiQuiet('/api/eeg?ch='+MUCH);
+    if(r)SCOPE.eeg=r;
+    eegDraw();
   }
   if(ST){
     const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
@@ -1421,7 +1568,7 @@ async function tick(){
 }
 addEventListener('resize',debounce(()=>{
   if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
-  if(TAB==='live'){bioDraw();oxDraw();rrDraw();}},200));
+  if(TAB==='live'){bioDraw();oxDraw();rrDraw();eegDraw();}},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
 $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));
