@@ -15,6 +15,7 @@ CFG = {
     "pickup": {"turns": 50, "area": 314.16, "gain": 0.1, "corner": 1.0, "bias": 0.5, "exc": 1000.0, "tau": 0.02},
     "ads": {"chip": 1, "kind": 1, "gain": 0, "sps": 0, "vref": 2.048, "intref": True,
             "notch": True, "nhz": 60, "pair": 0},
+    "max": {"on": True, "auto": True, "sps": 100, "led": 6.4, "pw": 3, "range": 1, "avg": 2},
     "qmc": {"on": True, "mode": 3, "odr": 3, "rng": 2},
 }
 REV = [3]
@@ -47,6 +48,11 @@ def state():
         "adFits": 0 if (CFG["ads"]["kind"] == 3 and CFG["ads"]["chip"] == 1) else 1,
         "adSnr": 13 if CFG["ads"]["kind"] == 3 else 59, "adTyp": 5 if CFG["ads"]["kind"] == 3 else 1000, "adMax": 5000, "adFsr": 64000,
         "feRs": 10000, "feCd": 2.7e-9, "feCc": 2.7e-10, "feCin": 4.7e-7, "feRb": 10000000,
+        "oxOn": 1, "oxOk": 1, "oxSps": 50.0, "oxBits": 18, "oxLed": 7.1,
+        "oxRed": 92000, "oxIr": 104000, "oxRedDc": 91500, "oxIrDc": 103800, "oxIrPp": 1980,
+        "oxPi": 1.91, "oxR": 0.58, "oxSpo2": 95.5, "oxWhy": 0, "oxWhyT": "ok",
+        "oxBpm": 66.2, "oxBeatOk": 1, "oxBeats": 174, "oxRr": 906,
+        "oxSdnn": 38.4, "oxRmssd": 29.1, "oxPnn": 0.14, "oxDie": 31.4,
         "feHp": 0.0339, "feDiff": 2947, "feCm": 58946, "vcmLo": 0.905, "vcmHi": 3.02, "vcmOk": 1,
     }
 
@@ -96,6 +102,16 @@ class H(BaseHTTPRequestHandler):
                 v -= 90 * math.exp(-(((ph - 0.044) / 0.008) ** 2))
                 v += 80 * math.exp(-(((ph - 0.22) / 0.06) ** 2))
                 out.append(round(v, 2))
+            return self._json({"fs": fs, "n": n, "a": out})
+        if u.path == "/api/ox":
+            n = 300
+            fs = 50.0
+            out = []
+            for i in range(n):
+                ph = ((i / fs) % 0.906) / 0.906
+                v = 900 * math.exp(-(((ph - 0.12) / 0.07) ** 2))
+                v += 320 * math.exp(-(((ph - 0.33) / 0.10) ** 2))
+                out.append(round(v - 300, 1))
             return self._json({"fs": fs, "n": n, "a": out})
         if u.path == "/api/wave":
             return self._json(wave())

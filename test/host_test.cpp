@@ -16,6 +16,8 @@
 #include "../probe/ads.h"
 #include "../probe/bio.h"
 #include "../probe/beat.h"
+#include "../probe/max3010x.h"
+#include "../probe/ppg.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -588,6 +590,156 @@ static void testBeat() {
   CHECK(ring.rrAt(-1) == 0.f && ring.rrAt(mg::BEAT_RR_MAX) == 0.f);
 }
 
+static void testMax3010x() {
+  // ---- addressing and identity (Table 17, register map) ----
+  CHECK(mg::MAX3010X_ADDR == 0x57);           // 1010111b; 0xAE write, 0xAF read
+  CHECK(mg::MAX3010X_PART_ID == 0x15);
+  CHECK(mg::MAXR_FIFO_DATA == 0x07 && mg::MAXR_SPO2_CFG == 0x0A && mg::MAXR_PART_ID == 0xFF);
+
+  // ---- FIFO configuration (0x08) and Table 3 ----
+  CHECK(mg::maxFifoCfg(2, true, 15) == 0x5F);      // 4x averaging, rollover on, A_FULL = 15
+  CHECK(mg::maxFifoCfg(0, false, 0) == 0x00);
+  CHECK(mg::maxSmpAve(0) == 1 && mg::maxSmpAve(4) == 16 && mg::maxSmpAve(5) == 32);
+  CHECK(mg::maxSmpAve(7) == 32);                   // 110b and 111b are also 32, not 64 and 128
+  CHECK(mg::maxSmpAveIdx(4) == 2 && mg::maxSmpAveIdx(1) == 0 && mg::maxSmpAveIdx(32) == 5);
+
+  // ---- mode (0x09) and Table 4 ----
+  CHECK(mg::maxModeCfg(mg::MAX_MODE_SPO2, false, false) == 0x03);
+  CHECK(mg::maxModeCfg(0, false, true) == 0x40);   // RESET
+  CHECK(mg::maxModeCfg(mg::MAX_MODE_HR, true, false) == 0x82);
+  CHECK(mg::MAX_MODE_HR == 2 && mg::MAX_MODE_SPO2 == 3 && mg::MAX_MODE_MULTI == 7);
+
+  // ---- SpO2 configuration (0x0A) and Tables 5, 6, 7 ----
+  CHECK(mg::maxSpo2Cfg(1, 3, 3) == 0x2F);          // 4096 nA, 400 SPS, 411 us / 18 bits
+  CHECK(mg::maxSpo2Cfg(0, 0, 0) == 0x00);
+  CHECK(mg::maxAdcFullScaleNa(0) == 2048.f && mg::maxAdcFullScaleNa(3) == 16384.f);
+  CHECK(near(mg::maxAdcLsbPa(1), 15.63, 1e-3));
+  CHECK(mg::maxSampleRate(0) == 50.f && mg::maxSampleRate(5) == 1000.f && mg::maxSampleRate(7) == 3200.f);
+  CHECK(mg::maxSampleRateIdx(100.f) == 1 && mg::maxSampleRateIdx(400.f) == 3);
+  CHECK(near(mg::maxPulseWidthUs(3), 410.75, 1e-2));
+  CHECK(mg::maxAdcBits(0) == 15 && mg::maxAdcBits(3) == 18);
+
+  // The rate is bounded by the pulse width, because one sample is TWO conversions. The part
+  // silently programs the fastest legal rate instead of the one it was asked for, so asking for
+  // an impossible one has to be caught here rather than discovered as a wrong time base.
+  CHECK(!mg::maxRateFits(mg::maxSampleRateIdx(3200.f), 3));    // 3200 SPS with 411 us: impossible
+  CHECK(mg::maxRateFits(mg::maxSampleRateIdx(100.f), 3));      // 100 SPS with 411 us: fine
+  CHECK(mg::maxSampleRate(mg::maxRateIdxFitting(3200.f, 3)) <= 1000.f);
+  CHECK(mg::maxSampleRate(mg::maxRateIdxFitting(100.f, 3)) == 100.f);
+  CHECK(mg::maxSampleRate(mg::maxRateIdxFitting(3200.f, 0)) == 3200.f);   // 69 us leaves room
+
+  // ---- LED current (Table 8) ----
+  CHECK(mg::maxLedMa(0) == 0.f);
+  CHECK(near(mg::maxLedMa(0xFF), 50.0, 0.01));
+  CHECK(near(mg::maxLedMa(0x7F), 24.9, 0.2));      // datasheet says 25.4 typical at 0x7F
+  CHECK(near(mg::maxLedMa(0x1F), 6.1, 0.4));       // ... and 6.4 at 0x1F
+  CHECK(mg::maxLedCode(6.4f) == 33 || mg::maxLedCode(6.4f) == 32);
+  CHECK(mg::maxLedCode(1000.f) == 255 && mg::maxLedCode(-5.f) == 0);
+
+  // ---- FIFO data ----
+  // Three bytes per channel, left-justified, and FIFO_DATA[18] to [23] are NOT used. Forgetting
+  // that mask turns a good reading into one four times too large.
+  CHECK(mg::maxFifoSample(0x03, 0xFF, 0xFF) == 0x03FFFF);
+  CHECK(mg::maxFifoSample(0xFF, 0xFF, 0xFF) == 0x03FFFF);      // the top six bits are discarded
+  CHECK(mg::maxFifoSample(0x00, 0x80, 0x00) == 32768);
+  CHECK(mg::maxFifoSample(0, 0, 0) == 0);
+
+  // ---- holding the baseline where the pulse has room ----
+  // Too dim and the pulse is under the noise; too bright and it is clipped flat. Both read as
+  // "no signal", so neither is allowed to persist.
+  CHECK(mg::maxAutoLed(50, 20000) == 52);       // too dim: up one step
+  CHECK(mg::maxAutoLed(50, 200000) == 48);      // too bright: down one step
+  CHECK(mg::maxAutoLed(50, 100000) == 50);      // in the window: leave it alone
+  CHECK(mg::maxAutoLed(0xFF, 1000) == 0xFF);    // ... and it cannot run off either end
+  CHECK(mg::maxAutoLed(1, 250000) == 0);
+  CHECK(mg::maxRailed(262143u) && mg::maxRailed(262000u));
+  CHECK(!mg::maxRailed(200000u));
+
+  // ---- die temperature ----
+  CHECK(near(mg::maxDieTempC(25, 8), 25.5, 1e-4));
+  CHECK(near(mg::maxDieTempC(-5, 4), -4.75, 1e-4));
+}
+
+// A synthetic plethysmogram: a large steady level with a small pulsing part on top, which is what
+// the sensor actually sees - the AC is a few percent of the DC, not a waveform on zero.
+static float plethAt(double t, double rrSec, double dc, double acFrac) {
+  const double ph = fmod(t, rrSec) / rrSec;
+  // a systolic upstroke, a dicrotic notch, then decay - crude but the right shape
+  const double p = exp(-pow((ph - 0.12) / 0.07, 2.0)) + 0.35 * exp(-pow((ph - 0.33) / 0.10, 2.0));
+  return (float)(dc * (1.0 + acFrac * (p - 0.35)));
+}
+
+static void testPpg() {
+  const float fs = 100.f;
+
+  // ---- one channel finds its own baseline and its pulsing part ----
+  mg::PpgChannel ir;
+  ir.configure(fs);
+  for (int i = 0; i < (int)(20 * fs); i++) ir.push(plethAt(i / (double)fs, 0.8, 100000.0, 0.02));
+  // The DC estimate is the steady level, not the mean of the pulse shape's peak.
+  CHECK(ir.dc() > 90000.f && ir.dc() < 110000.f);
+  // 2% modulation of 100000 is a couple of thousand counts peak to peak.
+  CHECK(ir.acPp() > 800.f && ir.acPp() < 4000.f);
+  CHECK(ir.acOverDc() > 0.005f && ir.acOverDc() < 0.04f);
+  CHECK(near(mg::ppgPerfusionPct(ir), 100.0 * ir.acOverDc(), 1e-4));
+
+  // Normalising by DC is the whole trick: the same modulation on a four-times-brighter signal has
+  // to give the same AC/DC, because that is what cancels skin tone and LED brightness.
+  mg::PpgChannel bright;
+  bright.configure(fs);
+  for (int i = 0; i < (int)(20 * fs); i++) bright.push(plethAt(i / (double)fs, 0.8, 400000.0, 0.02));
+  CHECK(near(bright.acOverDc(), ir.acOverDc(), 0.002));
+
+  // ---- the ratio of ratios ----
+  // Equal modulation in both colours is R = 1. Different modulation moves R proportionally.
+  mg::PpgChannel red;
+  red.configure(fs);
+  for (int i = 0; i < (int)(20 * fs); i++) red.push(plethAt(i / (double)fs, 0.8, 80000.0, 0.02));
+  CHECK(near(mg::ppgRatioOfRatios(red, ir), 1.0, 0.05));
+
+  mg::PpgChannel redLess;
+  redLess.configure(fs);
+  for (int i = 0; i < (int)(20 * fs); i++) redLess.push(plethAt(i / (double)fs, 0.8, 80000.0, 0.012));
+  CHECK(near(mg::ppgRatioOfRatios(redLess, ir), 0.6, 0.06));
+
+  // A channel with no pulse at all gives no ratio, rather than a divide or a plausible number.
+  mg::PpgChannel flat;
+  flat.configure(fs);
+  for (int i = 0; i < (int)(10 * fs); i++) flat.push(100000.f);
+  CHECK(mg::ppgRatioOfRatios(red, flat) == 0.f);
+  CHECK(mg::ppgRatioOfRatios(flat, ir) == 0.f);
+
+  // ---- the empirical curve ----
+  // R = 0.4 is the healthy end, R = 1 is around 85%, and the output is clamped to a believable
+  // span so a bad ratio cannot print a saturation over 100%.
+  CHECK(near(mg::ppgSpo2FromR(0.4f), 100.0, 0.001));      // 110 - 10 = 100, clamped at 100
+  CHECK(near(mg::ppgSpo2FromR(0.6f), 95.0, 0.001));
+  CHECK(near(mg::ppgSpo2FromR(1.0f), 85.0, 0.001));
+  CHECK(mg::ppgSpo2FromR(3.0f) == 50.f);                  // clamped, not negative
+  CHECK(mg::ppgSpo2FromR(0.f) == 0.f);                    // no ratio means no answer
+
+  // ---- validity: WHY it is not a reading matters more than a number ----
+  CHECK(mg::ppgValidity(100000.f, 2.f, true, false) == mg::PPG_OK);
+  CHECK(mg::ppgValidity(900.f, 2.f, true, false) == mg::PPG_NO_FINGER);
+  CHECK(mg::ppgValidity(100000.f, 0.05f, true, false) == mg::PPG_WEAK);
+  CHECK(mg::ppgValidity(100000.f, 2.f, false, false) == mg::PPG_NO_BEAT);
+  CHECK(mg::ppgValidity(100000.f, 2.f, true, true) == mg::PPG_SAT);
+  CHECK(!mg::ppgFingerPresent(0.f) && mg::ppgFingerPresent(80000.f));
+  CHECK(strcmp(mg::ppgWhy(mg::PPG_NO_FINGER), "no finger") == 0);
+
+  // ---- the beat detector works on a plethysmogram too, which is the point of sharing it ----
+  mg::PpgChannel pulse;
+  pulse.configure(fs);
+  mg::BeatDetect pb;
+  pb.configure(fs);
+  for (int i = 0; i < (int)(60 * fs); i++) {
+    pulse.push(plethAt(i / (double)fs, 60.0 / 64.0, 100000.0, 0.02));
+    pb.push(pulse.ac());
+  }
+  CHECK(pb.confident());
+  CHECK(near(pb.bpm(), 64.0, 3.0));
+}
+
 static void testProbeCfg() {
   mg::ProbeCfg c;
   bool pinsOk = true;
@@ -670,14 +822,24 @@ static void testProbeCfg() {
   CHECK(mg::pcfgFromJson(old2, strlen(old2), c, &pinsOk));
   CHECK(pinsOk && c.pins.aSck == -1 && c.pins.aCs == -1);
   CHECK(c.ads.chip == mg::ADS_NONE);
+  CHECK(c.pins.mSda == -1 && c.pins.mScl == -1 && !c.max.on);
+
+  // The oximeter has its own I2C bus, so its pins must not collide with the magnetometer's.
+  const char* twoBus = "{\"pins\":{\"hallC\":1,\"sda\":5,\"scl\":6,\"mSda\":15,\"mScl\":16}}";
+  CHECK(mg::pcfgFromJson(twoBus, strlen(twoBus), c, &pinsOk));
+  CHECK(pinsOk && c.pins.mSda == 15 && c.pins.mScl == 16);
+  const char* sameBus = "{\"pins\":{\"sda\":5,\"scl\":6,\"mSda\":5,\"mScl\":6}}";
+  CHECK(mg::pcfgFromJson(sameBus, strlen(sameBus), c, &pinsOk));
+  CHECK(!pinsOk);
 
   // What the board writes, the board reads back: every field, through the text.
   mg::ProbeCfg w;
   w.setDefaults();
-  w.pins = mg::ProbePins{1, 2, 3, 4, 7, 17, 8, 9, 12, 13, 11, 10, 14};
+  w.pins = mg::ProbePins{1, 2, 3, 4, 7, 17, 8, 9, 12, 13, 11, 10, 14, 15, 16};
   w.pk = mg::PickupUi{120.f, 254.5f, 0.0996f, 1.5f, 0.25f, 1500.f, 0.015f};
   w.qmc = mg::QmcUi{false, 1, 2, 0};
   w.ads = mg::AdsUi{mg::ADS_1220, mg::BIO_EEG, 64.f, 330.f, 2.048f, true, true, 50, 1};
+  w.max = mg::MaxUi{true, false, 400.f, 12.5f, 2, 3, 4};
   char doc2[512];
   const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
   CHECK(wrote > 0 && wrote < (int)sizeof doc2);
@@ -693,6 +855,8 @@ static void testProbeCfg() {
   CHECK(r.ads.chip == mg::ADS_1220 && r.ads.kind == mg::BIO_EEG);
   CHECK(r.ads.gain == 64.f && r.ads.sps == 330.f && r.ads.notchHz == 50 && r.ads.pair == 1);
   CHECK(near(r.ads.vref, 2.048, 1e-4));
+  CHECK(r.max.on && !r.max.autoLed && r.max.sps == 400.f);
+  CHECK(near(r.max.ledMa, 12.5, 0.01) && r.max.pw == 2 && r.max.range == 3 && r.max.avg == 4);
 }
 
 static void testPickup() {
@@ -998,6 +1162,8 @@ int main() {
   testAds();
   testBio();
   testBeat();
+  testMax3010x();
+  testPpg();
   testConfig();
   testGh();
   if (failures) {

@@ -419,6 +419,15 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="bioNote"></div>
   </div>
 
+  <div class="card hide" id="oxCard">
+    <h2>Pulse oximeter <span class="sp"></span><span class="small mut mono" id="oxSrc"></span></h2>
+    <div class="tiles" id="oxTiles"></div>
+    <div class="note warn hide mt8" id="oxWarn"></div>
+    <div class="ch h160 mt8"><canvas id="chOx"></canvas><div class="cap" id="oxCap"></div></div>
+    <div class="chips mt8"><button class="chip" id="oxClr">Clear stats and beats</button></div>
+    <div class="note small mt8" id="oxNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -492,6 +501,15 @@ details.fold>div{padding-bottom:11px}
       AC coupling first, and only then is a gain of 32 or 128 sensible.</div>
     <div class="wire" id="adsWire"></div>
     <div id="adsCalc"></div>
+  </div>
+
+  <div class="card">
+    <h2>Pulse oximeter</h2>
+    <div class="fields" id="maxFields"></div>
+    <div class="note small mt8">The pulse width sets the ADC resolution <b>and</b> caps the sample
+      rate, because one sample is two conversions - red and infrared. Asking for a rate the pulse
+      width cannot carry makes the part quietly program a slower one, so the page asks for the
+      fastest that fits instead and reports what it got.</div>
   </div>
 
   <div class="card">
@@ -658,7 +676,8 @@ function api(path,opt){
 const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
 
 let ST=null,fails=0;
-const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,bio:null};
+const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,
+  bio:null,ox:null};
 function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
@@ -720,6 +739,24 @@ function buildSettings(){
     '<option value="0">off</option></select></div>'+
     '<div><label>Mains frequency</label><select class="txt" data-ads="nhz"><option value="60">60 Hz</option>'+
     '<option value="50">50 Hz</option></select></div>';
+  $('#maxFields').innerHTML=
+    '<div><label>Fitted</label><select class="txt" data-max="on"><option value="0">no</option>'+
+    '<option value="1">yes</option></select></div>'+
+    '<div><label>Sample rate</label><select class="txt" data-max="sps">'+
+    [50,100,200,400,800,1000,1600,3200].map(r=>'<option value="'+r+'">'+r+' /s</option>').join('')+
+    '</select><div class="u">capped by the pulse width</div></div>'+
+    '<div><label>Pulse width</label><select class="txt" data-max="pw">'+
+    ['69 µs, 15 bit','118 µs, 16 bit','215 µs, 17 bit','411 µs, 18 bit']
+      .map((t,i)=>'<option value="'+i+'">'+t+'</option>').join('')+'</select></div>'+
+    '<div><label>ADC range</label><select class="txt" data-max="range">'+
+    ['2048 nA','4096 nA','8192 nA','16384 nA'].map((t,i)=>'<option value="'+i+'">'+t+'</option>').join('')+
+    '</select></div>'+
+    '<div><label>Averaging</label><select class="txt" data-max="avg">'+
+    [1,2,4,8,16,32].map((n,i)=>'<option value="'+i+'">'+n+'x</option>').join('')+'</select></div>'+
+    '<div><label>LED current</label><input class="num" type="number" step="0.2" min="0" max="50" data-max="led">'+
+    '<div class="u">mA, starting value</div></div>'+
+    '<div><label>Hold the baseline</label><select class="txt" data-max="auto"><option value="1">automatic</option>'+
+    '<option value="0">fixed current</option></select></div>';
   $('#qmcFields').innerHTML=
     '<div><label>Fitted</label><select class="txt" data-qmc="on"><option value="1">yes</option>'+
     '<option value="0">no</option></select></div>'+
@@ -754,6 +791,15 @@ function buildSettings(){
     const el=e.target.closest('input[data-ads]');if(!el)return;
     const v=Number(el.value);if(!Number.isFinite(v))return;
     CFG.ads[el.dataset.ads]=v;cfgTouch();});
+  $('#maxFields').addEventListener('change',e=>{
+    const el=e.target.closest('[data-max]');if(!el)return;
+    const k=el.dataset.max;
+    CFG.max[k]=(k==='on'||k==='auto')?(el.value==='1'):Number(el.value);
+    cfgTouch();});
+  $('#maxFields').addEventListener('input',e=>{
+    const el=e.target.closest('input[data-max]');if(!el)return;
+    const v=Number(el.value);if(!Number.isFinite(v))return;
+    CFG.max[el.dataset.max]=v;cfgTouch();});
   $('#qmcFields').addEventListener('change',e=>{
     const el=e.target.closest('[data-qmc]');if(!el)return;
     CFG.qmc[el.dataset.qmc]=el.dataset.qmc==='on'?(el.value==='1'):Number(el.value);
@@ -774,6 +820,10 @@ function fillSettings(){
     if(el===document.activeElement)return;
     const k=el.dataset.ads,v=CFG.ads[k];
     el.value=(k==='intref'||k==='notch')?(v?'1':'0'):String(v);});
+  $$('[data-max]').forEach(el=>{
+    if(el===document.activeElement)return;
+    const k=el.dataset.max,v=CFG.max[k];
+    el.value=(k==='on'||k==='auto')?(v?'1':'0'):String(v);});
   $$('[data-qmc]').forEach(el=>{
     if(el===document.activeElement)return;
     const k=el.dataset.qmc;
@@ -990,6 +1040,56 @@ function bioDraw(){
   $('#bioCap').textContent='µV at the electrodes, band-passed · '+fmt(r.fs,0)+' SPS';
 }
 
+function renderOx(){
+  const s=ST,card=$('#oxCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.oxOn&&!s.oxIrDc);
+  if(!s.oxOn&&!s.oxIrDc)return;
+  const ok=Number(s.oxWhy)===0;
+  const t=[
+    tileHtml('Perfusion',fmt(s.oxPi,2),'%','pulsing fraction of IR'),
+    tileHtml('Heart rate',s.oxBeatOk?fmt(s.oxBpm,0):'—','bpm',
+      s.oxBeatOk?(fmt(s.oxRr,0)+' ms mean'):'from the pleth'),
+    tileHtml('SpO&#8322;',ok?fmt(s.oxSpo2,0):'—','%',ok?('R = '+fmt(s.oxR,2)):s.oxWhyT),
+    tileHtml('IR baseline',fmt(s.oxIrDc/1000,0),'k','of 262 k full scale'),
+    tileHtml('IR pulse',fmt(s.oxIrPp,0),'counts','peak to peak'),
+    tileHtml('LEDs',fmt(s.oxLed,1),'mA',fmt(s.oxSps,0)+' /s, '+s.oxBits+'-bit')];
+  if(s.oxBeatOk){
+    t.push(tileHtml('RMSSD',fmt(s.oxRmssd,1),'ms','beat to beat'));
+    t.push(tileHtml('SDNN',fmt(s.oxSdnn,1),'ms','overall'));
+  }
+  if(s.oxDie>0)t.push(tileHtml('Die',fmt(s.oxDie,1),'&deg;C','the sensor, not you'));
+  $('#oxTiles').innerHTML=t.join('');
+  $('#oxSrc').textContent=s.oxOn?(s.oxOk?'live':'no samples'):'not answering';
+  $('#oxSrc').style.color=s.oxOn&&s.oxOk?'':'var(--bad)';
+
+  const w=$('#oxWarn');
+  let warn='';
+  if(!s.oxOn)warn='<b>The sensor is not answering.</b> Its part ID did not read back as 0x15 - '+
+    'check the I2C pins and that it has its own bus, separate from the magnetometer\'s.';
+  else if(Number(s.oxWhy)===1)warn='<b>Nothing on the sensor.</b> The infrared baseline is '+
+    fmt(s.oxIrDc/1000,0)+'k; a finger covering it reads tens of thousands of counts.';
+  else if(Number(s.oxWhy)===4)warn='<b>The detector is saturated.</b> Too much light reaching it - '+
+    'the pulse is clipped flat. Lower the LED current or let the baseline hold itself.';
+  else if(Number(s.oxWhy)===2)warn='<b>Too little pulse to measure.</b> Perfusion is '+fmt(s.oxPi,2)+
+    '% - under about 0.2% a saturation number is arithmetic on noise. Warm hands, lighter pressure.';
+  w.innerHTML=warn;
+  w.classList.toggle('hide',!warn);
+
+  $('#oxNote').innerHTML='Saturation comes from the ratio of ratios: R = (AC/DC)<sub>red</sub> &#247; '+
+    '(AC/DC)<sub>IR</sub>. Normalising each colour by its own baseline cancels skin tone, path '+
+    'length and LED brightness, which is the whole trick. <b>The curve from R to SpO&#8322; is '+
+    'empirical</b> - a real oximeter calibrates it against arterial blood gas samples per sensor '+
+    'geometry. Treat this as a trend, not a reading, and not as a medical device.';
+}
+
+function oxDraw(){
+  const r=SCOPE.ox;if(!r||!r.n)return;
+  drawChart($('#chOx'),{n:r.n,series:[{ys:r.a,color:cssVar('--acc2')}],
+    x0:-r.n/(r.fs||1),x1:0,xu:'s'});
+  $('#oxCap').textContent='infrared pulse, band-passed · '+fmt(r.fs,0)+' /s';
+}
+
 function renderPick(){
   const s=ST,card=$('#pickCard');
   if(!s){card.classList.add('hide');return;}
@@ -1140,6 +1240,7 @@ $('#qZeroClr').onclick=()=>cmd('qzeroclear');
 $('#qClrMax').onclick=()=>cmd('qclearmax');
 $('#pickClr').onclick=()=>cmd('pkclear');
 $('#bioClr').onclick=()=>cmd('adclear');
+$('#oxClr').onclick=()=>cmd('oxclear');
 $('#bioKind').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
   $$('#bioKind button').forEach(x=>x.classList.toggle('on',x===b));
   if(CFG){CFG.ads.kind=Number(b.dataset.k);CFG.ads.gain=0;CFG.ads.sps=0;}
@@ -1174,12 +1275,17 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();renderPick();renderBio();
+  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();
   // The front end's own trace, only while its card is on screen.
   if(ST&&ST.adChip&&TAB==='live'){
     const r=await apiQuiet('/api/bio');
     if(r&&r.n)SCOPE.bio=r;
     bioDraw();
+  }
+  if(ST&&ST.oxOn&&TAB==='live'){
+    const r=await apiQuiet('/api/ox');
+    if(r&&r.n)SCOPE.ox=r;
+    oxDraw();
   }
   if(ST){
     const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
@@ -1200,7 +1306,7 @@ async function tick(){
 }
 addEventListener('resize',debounce(()=>{
   if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
-  if(TAB==='live')bioDraw();},200));
+  if(TAB==='live'){bioDraw();oxDraw();}},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
 $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));

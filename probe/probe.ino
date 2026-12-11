@@ -15,6 +15,7 @@
  *   GPIO 5  I2C SDA                      GPIO 6  I2C SCL        (QMC5883P at 0x2C, optional)
  *   pickup coil in: unassigned            excitation out: unassigned  (both set from the page)
  *   ADS1220 / ADS1256 on SPI: unassigned  (SCK / MISO / MOSI / CS / DRDY, also set from the page)
+ *   MAX30102 on its own I2C: unassigned   (second peripheral, so it does not share the QMC's bus)
  *
  * Files: sense.cpp (the DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery), pickup.h
  * (Faraday scaling, leaky integrator, lock-in), pcfg.h (settings), filt.h / fft.h / sclock.h (DSP),
@@ -34,6 +35,8 @@
 #include "qmc.h"
 #include "pickup.h"
 #include "adsdrv.h"
+#include "maxdrv.h"
+#include "ppg.h"
 #include "pcfg.h"
 #include "link.h"
 #include "json.h"
@@ -83,6 +86,17 @@ static void applyHardware() {
   a.notchHz = cfg.ads.notchHz;
   a.pair = cfg.ads.pair;
   adsBegin(a);
+  MaxCfg m;
+  m.on = cfg.max.on;
+  m.sda = cfg.pins.mSda;
+  m.scl = cfg.pins.mScl;
+  m.sps = cfg.max.sps;
+  m.pwIdx = cfg.max.pw;
+  m.rangeIdx = cfg.max.range;
+  m.avgIdx = cfg.max.avg;
+  m.autoLed = cfg.max.autoLed;
+  m.ledMa = cfg.max.ledMa;
+  maxBegin(m);
   qcfg.on = cfg.qmc.on;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
@@ -208,6 +222,8 @@ static void handleState() {
   qmcCopy(q);
   AdsSnap a;
   adsCopy(a);
+  MaxSnap x;
+  maxCopy(x);
   // The front end the page draws is computed here, from the same code the tests cover, rather than
   // mirrored in JavaScript - one implementation, so the drawing and the firmware cannot disagree.
   const mg::BioPreset bp = mg::bioPreset(cfg.ads.kind);
@@ -215,7 +231,7 @@ static void handleState() {
   float vcmLo = 0, vcmHi = 0;
   const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
                                       bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
-  char buf[2600];
+  char buf[3200];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -236,7 +252,12 @@ static void handleState() {
     "\"adSdnn\":%.1f,\"adRmssd\":%.1f,\"adPnn\":%.3f,"
     "\"adFits\":%d,\"adSnr\":%.1f,\"adTyp\":%.0f,\"adMax\":%.0f,\"adFsr\":%.0f,"
     "\"feRs\":%.0f,\"feCd\":%.4g,\"feCc\":%.4g,\"feCin\":%.4g,\"feRb\":%.0f,"
-    "\"feHp\":%.3f,\"feDiff\":%.0f,\"feCm\":%.0f,\"vcmLo\":%.3f,\"vcmHi\":%.3f,\"vcmOk\":%d}",
+    "\"feHp\":%.3f,\"feDiff\":%.0f,\"feCm\":%.0f,\"vcmLo\":%.3f,\"vcmHi\":%.3f,\"vcmOk\":%d,"
+    "\"oxOn\":%d,\"oxOk\":%d,\"oxSps\":%.1f,\"oxBits\":%u,\"oxLed\":%.1f,"
+    "\"oxRed\":%lu,\"oxIr\":%lu,\"oxRedDc\":%.0f,\"oxIrDc\":%.0f,\"oxIrPp\":%.0f,"
+    "\"oxPi\":%.3f,\"oxR\":%.3f,\"oxSpo2\":%.1f,\"oxWhy\":%u,\"oxWhyT\":\"%s\","
+    "\"oxBpm\":%.1f,\"oxBeatOk\":%d,\"oxBeats\":%lu,\"oxRr\":%.0f,"
+    "\"oxSdnn\":%.1f,\"oxRmssd\":%.1f,\"oxPnn\":%.3f,\"oxDie\":%.1f}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -262,7 +283,12 @@ static void handleState() {
     a.noiseUv > 0.f ? mg::bioSnrDb(bp, a.noiseUv) : 0.f, bp.typUv, bp.maxUv,
     1e6f * mg::adsFsrVolts(cfg.ads.chip, a.vref > 0.f ? a.vref : 2.048f, a.gain > 0.f ? a.gain : 1.f),
     fe.rsOhm, fe.cDiffF, fe.cCmF, fe.cInF, fe.rBiasOhm,
-    fe.fHpHz, fe.fDiffHz, fe.fCmHz, vcmLo, vcmHi, vcmOk ? 1 : 0);
+    fe.fHpHz, fe.fDiffHz, fe.fCmHz, vcmLo, vcmHi, vcmOk ? 1 : 0,
+    x.present ? 1 : 0, x.ok ? 1 : 0, x.sps, (unsigned)x.bits, x.ledMa,
+    (unsigned long)x.red, (unsigned long)x.ir, x.redDc, x.irDc, x.irPp,
+    x.perfusionPct, x.r, x.spo2, (unsigned)x.why, mg::ppgWhy(x.why),
+    x.bpm, x.beatOk ? 1 : 0, (unsigned long)x.beats, x.meanRrMs,
+    x.sdnnMs, x.rmssdMs, x.pnn50, isnan(x.dieC) ? 0.0 : x.dieC);
   sendJson(200, buf);
 }
 
@@ -366,6 +392,21 @@ static void handleBio() {
   sendJson(200, out);
 }
 
+// The oximeter's own trace: band-passed infrared, newest last. That is the pulse - the raw count
+// is dominated by a baseline tens of times larger than the pulsing part.
+static void handleOx() {
+  static float buf[480];
+  float fs = 0;
+  const int n = maxWave(buf, 480, &fs);
+  const size_t cap = 120 + (size_t)n * 12;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"fs\":%.1f,\"n\":%d,\"a\":[", fs, n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.1f", i ? "," : "", buf[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -397,6 +438,7 @@ static void handleCmd() {
   }
   else if (c == "pkclear") senseClearStats(SENSE_CLR_PICK);
   else if (c == "adclear") adsClearStats();
+  else if (c == "oxclear") maxClearStats();
   else if (c == "adkind") {
     // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
     // all move together, which is the entire point of a preset.
@@ -459,6 +501,7 @@ void setup() {
   server.on("/api/spec", HTTP_GET, handleSpec);
   server.on("/api/fold", HTTP_GET, handleFold);
   server.on("/api/bio", HTTP_GET, handleBio);
+  server.on("/api/ox", HTTP_GET, handleOx);
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.onNotFound([]() {
     if (radioSta) { server.send(404, "text/plain", "not found"); return; }
@@ -468,8 +511,8 @@ void setup() {
   server.begin();
 
   ArduinoOTA.setHostname(HOST_NAME);
-  ArduinoOTA.onStart([]() { senseHold(true); adsHold(true); });
-  ArduinoOTA.onError([](ota_error_t) { senseHold(false); adsHold(false); });
+  ArduinoOTA.onStart([]() { senseHold(true); adsHold(true); maxHold(true); });
+  ArduinoOTA.onError([](ota_error_t) { senseHold(false); adsHold(false); maxHold(false); });
   ArduinoOTA.begin();
 
   Serial.printf("Magneto probe %s  %s  free heap %lu\n", FW_VERSION,

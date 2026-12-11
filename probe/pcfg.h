@@ -19,6 +19,7 @@
 
 #include "ads.h"
 #include "bio.h"
+#include "max3010x.h"
 #include "json.h"
 #include "pickup.h"
 
@@ -37,6 +38,7 @@ struct ProbePins {
   int8_t exc;            // excitation output for active mode, digital
   int8_t sda, scl;       // I2C for the magnetometer, digital
   int8_t aSck, aMiso, aMosi, aCs, aDrdy;   // SPI to the ADS1220 / ADS1256, digital
+  int8_t mSda, mScl;                       // the pulse oximeter's own I2C, digital
 };
 
 // The pickup coil as the page states it: turns and the enclosed area of ONE turn in mm^2 (the page
@@ -62,17 +64,27 @@ struct AdsUi {
   uint8_t notchHz, pair;
 };
 
+// The pulse oximeter. The pulse width sets the ADC resolution AND caps the sample rate, so the
+// two are chosen together; the driver reports what it actually got.
+struct MaxUi {
+  bool on, autoLed;
+  float sps, ledMa;
+  uint8_t pw, range, avg;
+};
+
 struct ProbeCfg {
   ProbePins pins;
   PickupUi pk;
   QmcUi qmc;
   AdsUi ads;
+  MaxUi max;
 
   void setDefaults() {
-    pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1};
+    pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1, -1, -1};
     pk = PickupUi{50.f, 100.f, 1.f, 1.f, 0.5f, 0.f, 0.05f};
     qmc = QmcUi{true, 3, 3, 2};
     ads = AdsUi{ADS_NONE, BIO_ECG, 0.f, 0.f, 2.048f, true, true, 60, 0};
+    max = MaxUi{false, true, 100.f, 6.4f, 3, 1, 2};
   }
 
   // The DSP's view of the same numbers (pickup.h works in m^2 and in coil volts).
@@ -93,11 +105,12 @@ inline int pcfgPinList(const ProbePins& p, int8_t* out) {
   out[0] = p.hallC; out[1] = p.hallP; out[2] = p.thC; out[3] = p.thF;
   out[4] = p.pickup; out[5] = p.exc; out[6] = p.sda; out[7] = p.scl;
   out[8] = p.aSck; out[9] = p.aMiso; out[10] = p.aMosi; out[11] = p.aCs; out[12] = p.aDrdy;
-  return 13;
+  out[13] = p.mSda; out[14] = p.mScl;
+  return 15;
 }
 
 inline bool pcfgPinsValid(const ProbePins& p) {
-  int8_t v[13];
+  int8_t v[15];
   const int n = pcfgPinList(p, v);
   for (int i = 0; i < n; i++) {
     if (!pPinFitted(v[i])) continue;
@@ -113,7 +126,7 @@ inline bool pcfgPinsValid(const ProbePins& p) {
 // ---- parsing -----------------------------------------------------------------------------------
 struct PCfgCtx {
   ProbeCfg* c;
-  bool sawPickup, sawExc, sawAds;   // absent in the document means "this board has not got one"
+  bool sawPickup, sawExc, sawAds, sawMax;   // absent means "this board has not got one"
 };
 
 inline float pClampF(double v, float lo, float hi) {
@@ -145,6 +158,8 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "aMosi")) { c.pins.aMosi = v; x->sawAds = true; }
     else if (!strcmp(k, "aCs")) { c.pins.aCs = v; x->sawAds = true; }
     else if (!strcmp(k, "aDrdy")) { c.pins.aDrdy = v; x->sawAds = true; }
+    else if (!strcmp(k, "mSda")) { c.pins.mSda = v; x->sawMax = true; }
+    else if (!strcmp(k, "mScl")) { c.pins.mScl = v; x->sawMax = true; }
     return;
   }
   if (!strncmp(path, "pickup.", 7)) {
@@ -180,6 +195,18 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "pair")) c.ads.pair = (uint8_t)(i ? 1 : 0);
     return;
   }
+  if (!strncmp(path, "max.", 4)) {
+    const char* k = path + 4;
+    if (!strcmp(k, "on")) c.max.on = num != 0;
+    else if (!strcmp(k, "auto")) c.max.autoLed = num != 0;
+    else if (!strcmp(k, "sps")) c.max.sps = pClampF(num, 50.f, 3200.f);
+    else if (!strcmp(k, "led")) c.max.ledMa = pClampF(num, 0.f, 50.f);
+    else if (!strcmp(k, "pw")) c.max.pw = (uint8_t)(i < 0 ? 0 : (i > 3 ? 3 : i));
+    else if (!strcmp(k, "range")) c.max.range = (uint8_t)(i < 0 ? 0 : (i > 3 ? 3 : i));
+    // 110b and 111b are also 32 averages, so there is nothing above index 5 worth writing.
+    else if (!strcmp(k, "avg")) c.max.avg = (uint8_t)(i < 0 ? 0 : (i > 5 ? 5 : i));
+    return;
+  }
   if (!strncmp(path, "qmc.", 4)) {
     const char* k = path + 4;
     if (!strcmp(k, "on")) c.qmc.on = num != 0;
@@ -199,6 +226,7 @@ inline bool pcfgFromJson(const char* s, size_t n, ProbeCfg& out, bool* pinsOk) {
   x.sawPickup = false;
   x.sawExc = false;
   x.sawAds = false;
+  x.sawMax = false;
   if (!jsonWalk(s, n, pcfgLeaf, &x)) return false;
   // A document written before these roles existed describes a board without them; inheriting a
   // default would hand it a pin it never had, quite possibly one already spoken for.
@@ -208,6 +236,7 @@ inline bool pcfgFromJson(const char* s, size_t n, ProbeCfg& out, bool* pinsOk) {
     out.pins.aSck = out.pins.aMiso = out.pins.aMosi = -1;
     out.pins.aCs = out.pins.aDrdy = -1;
   }
+  if (!x.sawMax) out.pins.mSda = out.pins.mScl = -1;
   const bool ok = pcfgPinsValid(out.pins);
   if (!ok) {
     ProbeCfg d;
@@ -227,18 +256,23 @@ inline bool pcfgFromJson(const char* s, size_t n, ProbeCfg& out, bool* pinsOk) {
 inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
   return snprintf(buf, cap,
     "{\"pins\":{\"hallC\":%d,\"hallP\":%d,\"thC\":%d,\"thF\":%d,\"pickup\":%d,\"exc\":%d,"
-    "\"sda\":%d,\"scl\":%d,\"aSck\":%d,\"aMiso\":%d,\"aMosi\":%d,\"aCs\":%d,\"aDrdy\":%d},"
+    "\"sda\":%d,\"scl\":%d,\"aSck\":%d,\"aMiso\":%d,\"aMosi\":%d,\"aCs\":%d,\"aDrdy\":%d,"
+    "\"mSda\":%d,\"mScl\":%d},"
     "\"pickup\":{\"turns\":%.1f,\"area\":%.2f,\"gain\":%.4f,\"corner\":%.3f,\"bias\":%.3f,"
     "\"exc\":%.1f,\"tau\":%.4f},"
     "\"ads\":{\"chip\":%u,\"kind\":%u,\"gain\":%.1f,\"sps\":%.0f,\"vref\":%.4f,"
     "\"intref\":%s,\"notch\":%s,\"nhz\":%u,\"pair\":%u},"
+    "\"max\":{\"on\":%s,\"auto\":%s,\"sps\":%.0f,\"led\":%.2f,\"pw\":%u,\"range\":%u,\"avg\":%u},"
     "\"qmc\":{\"on\":%s,\"mode\":%u,\"odr\":%u,\"rng\":%u}}",
     c.pins.hallC, c.pins.hallP, c.pins.thC, c.pins.thF, c.pins.pickup, c.pins.exc,
     c.pins.sda, c.pins.scl, c.pins.aSck, c.pins.aMiso, c.pins.aMosi, c.pins.aCs, c.pins.aDrdy,
+    c.pins.mSda, c.pins.mScl,
     c.pk.turns, c.pk.areaMm2, c.pk.gain, c.pk.cornerHz, c.pk.biasHz, c.pk.exciteHz, c.pk.tauSec,
     (unsigned)c.ads.chip, (unsigned)c.ads.kind, c.ads.gain, c.ads.sps, c.ads.vref,
     c.ads.intRef ? "true" : "false", c.ads.notch ? "true" : "false",
     (unsigned)c.ads.notchHz, (unsigned)c.ads.pair,
+    c.max.on ? "true" : "false", c.max.autoLed ? "true" : "false", c.max.sps, c.max.ledMa,
+    (unsigned)c.max.pw, (unsigned)c.max.range, (unsigned)c.max.avg,
     c.qmc.on ? "true" : "false", (unsigned)c.qmc.mode, (unsigned)c.qmc.odr, (unsigned)c.qmc.rng);
 }
 

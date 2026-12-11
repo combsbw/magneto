@@ -255,6 +255,47 @@ when the intervals are **consistent enough to be beats rather than missed ones**
 detection doubles an interval, and that produces a believable mean with impossible scatter. It is
 shared code on purpose: the chest strap and the pulse oximeter will produce the same intervals.
 
+### Pulse oximeter: MAX30102
+
+Two LEDs (red at 660 nm, infrared at 880 nm), one photodiode, an 18-bit ADC with ambient-light
+cancellation and a 32-sample FIFO, on **its own I2C peripheral** - the ESP32-S3 has two, the parts
+are on separate breakouts, and two FreeRTOS tasks sharing one `TwoWire` would need a lock around
+every transaction for no benefit. `probe/max3010x.h` holds the register encodings and the tables,
+checked against the datasheet (register map pp. 10-11, Tables 3-8 and 17).
+
+What the sensor reports is how much light came back. Each colour has a large steady part (skin,
+bone, venous blood, the LED's own brightness) and a small pulsing part - the arterial volume change
+with each beat - and the pulsing part is **typically a few percent** of the steady one. That is why
+perfusion index is shown on its own: it is the honest measure of whether there is a signal at all.
+
+Saturation comes from the ratio of ratios:
+
+> R = (AC/DC)<sub>red</sub> ÷ (AC/DC)<sub>IR</sub>
+
+Normalising each colour by its own baseline cancels skin tone, path length and LED brightness,
+which is the whole trick. **The curve from R to SpO₂ is empirical.** A real oximeter's curve comes
+from controlled desaturation studies against arterial blood gas samples, per sensor geometry; this
+uses the common linear approximation and the page says so. It is a trend, not a reading, and not a
+medical device.
+
+Three things the driver does because otherwise the sensor looks broken when it is not:
+
+- **It holds the baseline where the pulse has room.** The AC part is a few percent of the DC part,
+  so too dim and the pulse is under the converter's noise, too bright and the ADC rails and the
+  pulse is clipped flat. Neither looks like a fault - both read as "no signal" - so the LED current
+  is nudged one step at a time to keep the infrared baseline between about a quarter and a half of
+  full scale.
+- **It asks for a rate the pulse width can carry.** One sample is two conversions, so the pulse
+  width caps the rate, and the part silently programs the fastest legal rate instead of the one
+  asked for. That leaves every filter tuned to a rate that is not the rate - a wrong time base that
+  looks like a working sensor - so the cap is applied before the write.
+- **It says WHY there is no number**, rather than showing one anyway. "No finger", "too little
+  pulse", "sensor saturated" and "beats inconsistent" are different problems with different fixes,
+  and a confident-looking 97% while a finger is off the sensor is worse than a blank.
+
+Heart rate and HRV come from `probe/beat.h` fed with the band-passed infrared - the same detector
+the ECG front end uses, so the two instruments cannot disagree about what an interval is.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's
