@@ -14,6 +14,7 @@
  *   GPIO 3  10k NTC, coil face           GPIO 4  10k NTC, MOSFET
  *   GPIO 5  I2C SDA                      GPIO 6  I2C SCL        (QMC5883P at 0x2C, optional)
  *   pickup coil in: unassigned            excitation out: unassigned  (both set from the page)
+ *   ADS1220 / ADS1256 on SPI: unassigned  (SCK / MISO / MOSI / CS / DRDY, also set from the page)
  *
  * Files: sense.cpp (the DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery), pickup.h
  * (Faraday scaling, leaky integrator, lock-in), pcfg.h (settings), filt.h / fft.h / sclock.h (DSP),
@@ -32,6 +33,7 @@
 #include "edge.h"
 #include "qmc.h"
 #include "pickup.h"
+#include "adsdrv.h"
 #include "pcfg.h"
 #include "link.h"
 #include "json.h"
@@ -68,6 +70,19 @@ static void applyHardware() {
   senseBegin(cfg.pins.hallC, cfg.pins.hallP, cfg.pins.thC, cfg.pins.thF, -1, cfg.pins.pickup);
   senseSetPickup(cfg.pickup());
   senseExcite(cfg.pins.exc, cfg.pk.exciteHz);
+  AdsCfg a;
+  a.chip = cfg.ads.chip;
+  a.sck = cfg.pins.aSck; a.miso = cfg.pins.aMiso; a.mosi = cfg.pins.aMosi;
+  a.cs = cfg.pins.aCs; a.drdy = cfg.pins.aDrdy;
+  a.kind = cfg.ads.kind;
+  a.gain = cfg.ads.gain;
+  a.sps = cfg.ads.sps;
+  a.vref = cfg.ads.vref;
+  a.intRef = cfg.ads.intRef;
+  a.notch = cfg.ads.notch;
+  a.notchHz = cfg.ads.notchHz;
+  a.pair = cfg.ads.pair;
+  adsBegin(a);
   qcfg.on = cfg.qmc.on;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
@@ -191,7 +206,16 @@ static void handleState() {
   const bool haveEdge = coilEdge(&e);
   QmcSnap q;
   qmcCopy(q);
-  char buf[1500];
+  AdsSnap a;
+  adsCopy(a);
+  // The front end the page draws is computed here, from the same code the tests cover, rather than
+  // mirrored in JavaScript - one implementation, so the drawing and the firmware cannot disagree.
+  const mg::BioPreset bp = mg::bioPreset(cfg.ads.kind);
+  const mg::BioFrontEnd fe = mg::bioFrontEnd(bp);
+  float vcmLo = 0, vcmHi = 0;
+  const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
+                                      bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
+  char buf[2600];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -204,7 +228,15 @@ static void handleState() {
     "\"qrate\":%.0f,\"qovf\":%d,\"qz0\":%d,\"qmode\":%d,\"qrng\":%d,"
     "\"pkOn\":%d,\"pkV\":%.5f,\"pkBias\":%.3f,\"pkRate\":%.4f,\"pkB\":%.3f,"
     "\"pkRateMax\":%.4f,\"pkBMax\":%.3f,\"pkVrms\":%.5f,"
-    "\"pkAct\":%d,\"pkMag\":%.5f,\"pkPh\":%.3f,\"pkExc\":%.0f}",
+    "\"pkAct\":%d,\"pkMag\":%.5f,\"pkPh\":%.3f,\"pkExc\":%.0f,"
+    "\"adOn\":%d,\"adOk\":%d,\"adChip\":%u,\"adKind\":%u,\"adSps\":%.0f,\"adGain\":%.0f,"
+    "\"adMeas\":%.0f,\"adLsb\":%.4f,\"adUv\":%.3f,\"adRaw\":%.1f,\"adPp\":%.2f,\"adRms\":%.3f,"
+    "\"adNoise\":%.2f,\"adSat\":%d,\"adHp\":%.2f,\"adLp\":%.0f,"
+    "\"adBpm\":%.1f,\"adBeatOk\":%d,\"adBeats\":%lu,\"adRr\":%.0f,"
+    "\"adSdnn\":%.1f,\"adRmssd\":%.1f,\"adPnn\":%.3f,"
+    "\"adFits\":%d,\"adSnr\":%.1f,\"adTyp\":%.0f,\"adMax\":%.0f,\"adFsr\":%.0f,"
+    "\"feRs\":%.0f,\"feCd\":%.4g,\"feCc\":%.4g,\"feCin\":%.4g,\"feRb\":%.0f,"
+    "\"feHp\":%.3f,\"feDiff\":%.0f,\"feCm\":%.0f,\"vcmLo\":%.3f,\"vcmHi\":%.3f,\"vcmOk\":%d}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -220,7 +252,17 @@ static void handleState() {
     q.rate, q.overflow ? 1 : 0, q.zeroed ? 1 : 0, (int)qcfg.mode, (int)qcfg.rng,
     s.pkFitted ? 1 : 0, s.pkV, s.pkBias, s.pkDbdt, s.pkB,
     s.pkDbdtMax, s.pkBMax, s.pkVrms,
-    s.pkActive ? 1 : 0, s.pkLkMag, s.pkLkPhase, s.pkExcHz);
+    s.pkActive ? 1 : 0, s.pkLkMag, s.pkLkPhase, s.pkExcHz,
+    a.present ? 1 : 0, a.ok ? 1 : 0, (unsigned)a.chip, (unsigned)a.kind, a.sps, a.gain,
+    a.measSps, a.lsbUv, a.uv, a.rawUv, a.ppUv, a.rmsUv,
+    a.noiseUv, a.sat ? 1 : 0, a.hpHz, a.lpHz,
+    a.bpm, a.beatOk ? 1 : 0, (unsigned long)a.beats, a.meanRrMs,
+    a.sdnnMs, a.rmssdMs, a.pnn50,
+    mg::bioFitsChip(cfg.ads.chip, bp) ? 1 : 0,
+    a.noiseUv > 0.f ? mg::bioSnrDb(bp, a.noiseUv) : 0.f, bp.typUv, bp.maxUv,
+    1e6f * mg::adsFsrVolts(cfg.ads.chip, a.vref > 0.f ? a.vref : 2.048f, a.gain > 0.f ? a.gain : 1.f),
+    fe.rsOhm, fe.cDiffF, fe.cCmF, fe.cInF, fe.rBiasOhm,
+    fe.fHpHz, fe.fDiffHz, fe.fCmHz, vcmLo, vcmHi, vcmOk ? 1 : 0);
   sendJson(200, buf);
 }
 
@@ -310,6 +352,20 @@ static void handleConfigPost() {
   sendJson(200, buf);
 }
 
+// The front end's own scope trace: band-passed microvolts, newest last.
+static void handleBio() {
+  static float buf[480];
+  float fs = 0;
+  const int n = adsWave(buf, 480, &fs);
+  const size_t cap = 120 + (size_t)n * 12;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"fs\":%.1f,\"n\":%d,\"a\":[", fs, n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.2f", i ? "," : "", buf[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -340,6 +396,16 @@ static void handleCmd() {
     cfgTouch();
   }
   else if (c == "pkclear") senseClearStats(SENSE_CLR_PICK);
+  else if (c == "adclear") adsClearStats();
+  else if (c == "adkind") {
+    // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
+    // all move together, which is the entire point of a preset.
+    cfg.ads.kind = (uint8_t)constrain(server.arg("k").toInt(), 0, (int)mg::BIO_EEG);
+    cfg.ads.gain = 0.f;        // back to whatever the new preset recommends
+    cfg.ads.sps = 0.f;
+    applyHardware();
+    cfgTouch();
+  }
   else { sendJson(400, "{\"ok\":false,\"err\":\"cmd\"}"); return; }
   handleState();
 }
@@ -392,6 +458,7 @@ void setup() {
   server.on("/api/wave", HTTP_GET, handleWave);
   server.on("/api/spec", HTTP_GET, handleSpec);
   server.on("/api/fold", HTTP_GET, handleFold);
+  server.on("/api/bio", HTTP_GET, handleBio);
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.onNotFound([]() {
     if (radioSta) { server.send(404, "text/plain", "not found"); return; }
@@ -401,8 +468,8 @@ void setup() {
   server.begin();
 
   ArduinoOTA.setHostname(HOST_NAME);
-  ArduinoOTA.onStart([]() { senseHold(true); });
-  ArduinoOTA.onError([](ota_error_t) { senseHold(false); });
+  ArduinoOTA.onStart([]() { senseHold(true); adsHold(true); });
+  ArduinoOTA.onError([](ota_error_t) { senseHold(false); adsHold(false); });
   ArduinoOTA.begin();
 
   Serial.printf("Magneto probe %s  %s  free heap %lu\n", FW_VERSION,

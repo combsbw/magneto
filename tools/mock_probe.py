@@ -13,6 +13,8 @@ T0 = time.time()
 CFG = {
     "pins": {"hallC": 1, "hallP": 2, "thC": 3, "thF": 4, "pickup": 7, "exc": 17, "sda": 5, "scl": 6},
     "pickup": {"turns": 50, "area": 314.16, "gain": 0.1, "corner": 1.0, "bias": 0.5, "exc": 1000.0, "tau": 0.02},
+    "ads": {"chip": 1, "kind": 1, "gain": 0, "sps": 0, "vref": 2.048, "intref": True,
+            "notch": True, "nhz": 60, "pair": 0},
     "qmc": {"on": True, "mode": 3, "odr": 3, "rng": 2},
 }
 REV = [3]
@@ -37,6 +39,15 @@ def state():
         "pkRate": 0.826 + 0.05 * math.sin(t * 3), "pkB": 1312.0,
         "pkRateMax": 1.94, "pkBMax": 3090.0, "pkVrms": 0.0291,
         "pkAct": 1 if exc > 0 else 0, "pkMag": 0.0184, "pkPh": -0.62, "pkExc": exc,
+        "adOn": 1, "adOk": 1, "adChip": CFG["ads"]["chip"], "adKind": CFG["ads"]["kind"],
+        "adSps": 600, "adGain": 32, "adLsb": 0.00763, "adUv": 120 * math.sin(t * 6),
+        "adRaw": 980.0, "adPp": 2140.0, "adRms": 318.0, "adNoise": 1.14, "adSat": 0,
+        "adHp": 0.5, "adLp": 3000 if CFG["ads"]["kind"] == 3 else 40, "adBpm": 68.4, "adBeatOk": 1, "adBeats": 212, "adRr": 877,
+        "adSdnn": 42.1, "adRmssd": 31.8, "adPnn": 0.18,
+        "adFits": 0 if (CFG["ads"]["kind"] == 3 and CFG["ads"]["chip"] == 1) else 1,
+        "adSnr": 13 if CFG["ads"]["kind"] == 3 else 59, "adTyp": 5 if CFG["ads"]["kind"] == 3 else 1000, "adMax": 5000, "adFsr": 64000,
+        "feRs": 10000, "feCd": 2.7e-9, "feCc": 2.7e-10, "feCin": 4.7e-7, "feRb": 10000000,
+        "feHp": 0.0339, "feDiff": 2947, "feCm": 58946, "vcmLo": 0.905, "vcmHi": 3.02, "vcmOk": 1,
     }
 
 
@@ -73,6 +84,19 @@ class H(BaseHTTPRequestHandler):
             return self._json(state())
         if u.path == "/api/config":
             return self._json(CFG)
+        if u.path == "/api/bio":
+            n = 480
+            fs = 600.0
+            out = []
+            for i in range(n):
+                tt = i / fs
+                ph = (tt % 0.877)
+                v = 60 * math.sin(2 * math.pi * 0.25 * tt)
+                v += 300 * math.exp(-(((ph - 0.03) / 0.007) ** 2))
+                v -= 90 * math.exp(-(((ph - 0.044) / 0.008) ** 2))
+                v += 80 * math.exp(-(((ph - 0.22) / 0.06) ** 2))
+                out.append(round(v, 2))
+            return self._json({"fs": fs, "n": n, "a": out})
         if u.path == "/api/wave":
             return self._json(wave())
         if u.path == "/api/fold":
@@ -100,8 +124,14 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": True, "rev": REV[0], "pins": True, "rewired": False})
         if u.path == "/api/cmd":
             q = parse_qs(u.query)
-            if q.get("c", [""])[0] == "exc":
+            c = q.get("c", [""])[0]
+            if c == "exc":
                 CFG["pickup"]["exc"] = float(q.get("hz", ["0"])[0])
+                REV[0] += 1
+            elif c == "adkind":
+                CFG["ads"]["kind"] = int(q.get("k", ["1"])[0])
+                CFG["ads"]["gain"] = 0
+                CFG["ads"]["sps"] = 0
                 REV[0] += 1
             return self._json(state())
         self.send_error(404)

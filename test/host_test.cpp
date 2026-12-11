@@ -13,6 +13,9 @@
 #include "../link.h"
 #include "../probe/pickup.h"
 #include "../probe/pcfg.h"
+#include "../probe/ads.h"
+#include "../probe/bio.h"
+#include "../probe/beat.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -300,6 +303,291 @@ static void testLink() {
 
 // A pickup coil measures dB/dt, not B. These check the three pieces that recover something useful
 // from that: the scaling, the integrator that must not run away on an offset, and the lock-in.
+static void testAds() {
+  // ---- conversion ----
+  // 24-bit two's complement, MSB first.
+  CHECK(mg::adsCode24(0x00, 0x00, 0x01) == 1);
+  CHECK(mg::adsCode24(0x7F, 0xFF, 0xFF) == 8388607);
+  CHECK(mg::adsCode24(0xFF, 0xFF, 0xFF) == -1);
+  CHECK(mg::adsCode24(0x80, 0x00, 0x00) == -8388608);
+
+  // The factor of two that separates the two parts: the ADS1220 spans +/-VREF/gain, the ADS1256
+  // spans +/-2*VREF/gain, so for the same reference and gain its LSB is twice as big. Getting this
+  // backwards scales every reading by two, plausibly and silently.
+  CHECK(near(mg::adsLsbVolts(mg::ADS_1220, 2.048f, 1.f), 2.048 / 8388608.0, 1e-12));
+  CHECK(near(mg::adsLsbVolts(mg::ADS_1256, 2.5f, 1.f), 2.5 / 4194304.0, 1e-12));
+  CHECK(near(mg::adsFsrVolts(mg::ADS_1220, 2.048f, 32.f), 2.048 / 32.0, 1e-7));
+  CHECK(near(mg::adsFsrVolts(mg::ADS_1256, 2.5f, 32.f), 2.0 * 2.5 / 32.0, 1e-9));
+
+  // Against the user's own ADS1220 capture: gain 1, internal 2.048 V reference, and code -90 came
+  // out of the logger as -0.000022 V. 244 nV per count.
+  CHECK(near(mg::adsVolts(mg::ADS_1220, -90, 2.048f, 1.f), -0.000022, 1e-6));
+  CHECK(near(mg::adsVolts(mg::ADS_1220, 106, 2.048f, 1.f), 0.000026, 1e-6));
+
+  CHECK(mg::adsSaturated(8388607) && mg::adsSaturated(-8388608));
+  CHECK(!mg::adsSaturated(1000000));
+
+  // ---- ADS1220 commands (SBAS501D Table 8-7) ----
+  // "the command to read three bytes (nn = 10b) starting at register 1 (rr = 01b) is 0010 0110b"
+  CHECK(mg::ads1220Rreg(1, 3) == 0x26);
+  CHECK(mg::ads1220Wreg(0, 4) == 0x43);          // all four registers in one go
+  CHECK(mg::ads1220Wreg(2, 1) == 0x48);
+  CHECK(mg::ADS1220_RESET == 0x06 && mg::ADS1220_START == 0x08 && mg::ADS1220_RDATA == 0x10);
+
+  // ---- ADS1220 registers (Tables 8-10 to 8-14) ----
+  CHECK(mg::ads1220Reg0(0x0, 0, false) == 0x00);                       // reset state
+  CHECK(mg::ads1220Reg0(0x5, 5, false) == 0x5A);                       // AIN2-AIN3, gain 32
+  CHECK(mg::ads1220Reg0(0x8, 0, true) == 0x81);                        // AIN0-AVSS, gain 1, PGA off
+  CHECK(mg::ads1220Reg1(5, mg::ADS1220_MODE_NORMAL, true, false, false) == 0xA4);   // 600 SPS, continuous
+  CHECK(mg::ads1220Reg1(0, mg::ADS1220_MODE_TURBO, true, false, false) == 0x14);
+  CHECK(mg::ads1220Reg2(mg::ADS1220_VREF_INT, mg::ADS1220_FIR_BOTH, false, 0) == 0x10);
+  CHECK(mg::ads1220Reg3(0, 0, true) == 0x02);
+
+  // gain index <-> gain, and which gains may bypass the PGA
+  CHECK(mg::ads1220GainFor(0) == 1.f && mg::ads1220GainFor(7) == 128.f);
+  CHECK(mg::ads1220GainIdx(32.f) == 5 && mg::ads1220GainIdx(1.f) == 0);
+  CHECK(mg::ads1220CanBypass(2) && !mg::ads1220CanBypass(3));
+
+  // rates (Table 8-12): the DR index means a different rate in each operating mode
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_NORMAL, 0) == 20.f);
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_NORMAL, 6) == 1000.f);
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_TURBO, 6) == 2000.f);
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_DUTY, 0) == 5.f);
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_NORMAL, 7) == 0.f);           // reserved, not a rate
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_NORMAL, mg::ads1220DrFor(mg::ADS1220_MODE_NORMAL, 500.f)) == 600.f);
+  CHECK(mg::ads1220Rate(mg::ADS1220_MODE_TURBO, mg::ads1220DrFor(mg::ADS1220_MODE_TURBO, 2000.f)) == 2000.f);
+
+  // ---- ADS1256 (SBAS288K Tables 23, 24) ----
+  CHECK(mg::ads1256Rreg(3) == 0x13 && mg::ads1256Wreg(3) == 0x53);
+  CHECK(mg::ADS1256_SYNC == 0xFC && mg::ADS1256_RESET == 0xFE && mg::ADS1256_RDATAC == 0x03);
+  CHECK(mg::ads1256Mux(0, 1) == 0x01);                                  // the reset value
+  CHECK(mg::ads1256Mux(2, mg::ADS1256_AINCOM) == 0x28);                 // AIN2 single-ended
+  CHECK(mg::ads1256Adcon(0, 0, 5) == 0x05);                             // gain 32, no clock out
+  CHECK(mg::ads1256GainFor(5) == 32.f && mg::ads1256GainFor(6) == 64.f && mg::ads1256GainFor(7) == 64.f);
+  // DRATE is a byte code, not an index, and an invalid one is undefined behaviour in the part
+  CHECK(mg::ads1256RateFor(1000.f).code == 0xA1);
+  CHECK(mg::ads1256RateFor(60.f).code == 0x72);
+  CHECK(mg::ads1256RateFor(30000.f).code == 0xF0);
+  CHECK(mg::ads1256RateOf(0x63) == 50.f);
+  CHECK(mg::ads1256RateOf(0x99) == 0.f);                                // not a documented code
+
+  // ---- the PGA's common-mode window (SBAS501D 8.3.2.1) ----
+  // The datasheet's own worked example: AVDD 3.3, gain 16, VREF 2.5 external, full-scale input
+  // +/-0.156 V gives 1.45 V <= VCM <= 1.85 V.
+  float lo = 0, hi = 0;
+  CHECK(mg::adsVcmWindow(3.3f, 0.f, 16.f, 2.5f / 16.f, &lo, &hi));
+  CHECK(near(lo, 1.45, 0.01) && near(hi, 1.85, 0.01));
+  // ... and the same example with the input limited to +/-0.1 V relaxes it to 1.0 V to 2.3 V
+  CHECK(mg::adsVcmWindow(3.3f, 0.f, 16.f, 0.1f, &lo, &hi));
+  CHECK(near(lo, 1.0, 0.01) && near(hi, 2.3, 0.01));
+  // A gain high enough and a signal large enough leave no window at all, which is the real answer
+  // to "why does it read a rail".
+  CHECK(!mg::adsVcmWindow(3.3f, 0.f, 128.f, 0.05f, &lo, &hi));
+  // At biopotential amplitudes the quarter-supply floor is what binds, not the signal.
+  CHECK(mg::adsVcmWindow(3.3f, 0.f, 128.f, 5e-3f, &lo, &hi));
+  CHECK(near(lo, 0.825, 0.001));
+}
+
+static void testBio() {
+  // ---- the presets are self-consistent ----
+  for (uint8_t k = mg::BIO_ECG; k <= mg::BIO_EEG; k++) {
+    const mg::BioPreset p = mg::bioPreset(k);
+    CHECK(p.kind == k);
+    CHECK(p.hpHz > 0.f && p.lpHz > p.hpHz);
+    CHECK(p.typUv > 0.f && p.maxUv >= p.typUv);
+    CHECK(p.sps >= 4.f * p.lpHz);                       // the rate actually resolves the band
+    // The gain must leave the largest expected signal inside full scale, with headroom.
+    CHECK(mg::adsFsrVolts(mg::ADS_1220, 2.048f, p.gain) > 2.f * p.maxUv * 1e-6f);
+  }
+  CHECK(mg::bioPreset(mg::BIO_NONE).sps == 0.f);
+
+  // ---- which modality fits which part ----
+  // The ADS1220 tops out at 2 kSPS in turbo mode, so a 3 kHz nerve band is out of its reach. That
+  // is a fact about the part, and the page has to say so rather than quietly resampling.
+  CHECK(mg::bioFitsChip(mg::ADS_1220, mg::bioPreset(mg::BIO_ECG)));
+  CHECK(mg::bioFitsChip(mg::ADS_1220, mg::bioPreset(mg::BIO_EMG)));
+  CHECK(mg::bioFitsChip(mg::ADS_1220, mg::bioPreset(mg::BIO_EEG)));
+  CHECK(!mg::bioFitsChip(mg::ADS_1220, mg::bioPreset(mg::BIO_ENG)));
+  CHECK(mg::bioFitsChip(mg::ADS_1256, mg::bioPreset(mg::BIO_ENG)));
+  CHECK(!mg::bioFitsChip(mg::ADS_NONE, mg::bioPreset(mg::BIO_ECG)));
+  CHECK(mg::bioRateOn(mg::ADS_1220, mg::bioPreset(mg::BIO_EMG)) == 2000.f);
+  CHECK(mg::bioRateOn(mg::ADS_1256, mg::bioPreset(mg::BIO_ENG)) == 15000.f);
+
+  // ---- E12 ----
+  CHECK(mg::e12Nearest(1.0f) == 1.0f);
+  CHECK(near(mg::e12Nearest(2.4e-9), 2.2e-9, 1e-12));
+  CHECK(near(mg::e12Nearest(30e-9), 33e-9, 1e-11));
+  CHECK(mg::e12Nearest(0.f) == 0.f);
+
+  // ---- front end ----
+  // The differential corner uses BOTH series resistors - 1/(2*pi*2*Rs*Cdiff) - which is the factor
+  // of two everybody drops. 10k and 2.2 nF is 3.6 kHz, not 7.2 kHz.
+  CHECK(near(mg::bioDiffHz(10000.f, 2.2e-9f), 3617.0, 1.0));
+  CHECK(near(mg::bioOnePoleHz(10000.f, 220e-12f), 72343.0, 50.0));
+  CHECK(mg::bioDiffHz(0.f, 1e-9f) == 0.f);
+
+  const mg::BioPreset ecg = mg::bioPreset(mg::BIO_ECG);
+  const mg::BioFrontEnd f = mg::bioFrontEnd(ecg);
+  // The differential low-pass lands above the band it protects, not inside it.
+  CHECK(f.fDiffHz > ecg.lpHz && f.fDiffHz < ecg.lpHz * 4.f);
+  // Common mode an order of magnitude above differential, so a cap mismatch between the legs
+  // cannot turn mains hum into signal.
+  CHECK(f.cCmF <= f.cDiffF / 8.f);
+  CHECK(f.fCmHz > f.fDiffHz * 5.f);
+  // AC coupling well below the band, so the analog corner is not what shapes the signal.
+  CHECK(f.fHpHz > 0.f && f.fHpHz < ecg.hpHz / 2.f);
+  // ... and every value is one that exists on a reel
+  CHECK(mg::e12Nearest(f.cDiffF) == f.cDiffF);
+  CHECK(mg::e12Nearest(f.cInF) == f.cInF);
+
+  // A faster band asks for smaller capacitors, in both legs and in the same proportion.
+  const mg::BioFrontEnd fe = mg::bioFrontEnd(mg::bioPreset(mg::BIO_EMG));
+  CHECK(fe.cDiffF < f.cDiffF && fe.fDiffHz > f.fDiffHz);
+
+  // ---- the converter's own floor (SBAS501D Table 7-1) ----
+  CHECK(near(mg::ads1220NoiseUv(20.f, 1.f), 3.71, 1e-3));
+  CHECK(near(mg::ads1220NoiseUv(1000.f, 128.f), 0.70, 1e-3));
+  CHECK(near(mg::ads1220NoiseUv(600.f, 32.f), 1.14, 1e-3));
+  CHECK(near(mg::ads1220NoiseUv(500.f, 32.f), 1.14, 1e-3));      // nearest tabulated rate
+  // An ECG at 1 mV against about a microvolt of converter noise has enormous headroom; an EEG
+  // rhythm at tens of microvolts has much less, and a nerve potential at 5 uV has almost none -
+  // which is the whole reason the nerve preset asks for a different chip.
+  CHECK(mg::bioSnrDb(mg::bioPreset(mg::BIO_ECG), mg::ads1220NoiseUv(500.f, 32.f)) > 55.f);
+  CHECK(mg::bioSnrDb(mg::bioPreset(mg::BIO_EEG), mg::ads1220NoiseUv(500.f, 128.f)) > 25.f);
+  CHECK(mg::bioSnrDb(mg::bioPreset(mg::BIO_ENG), mg::ads1220NoiseUv(1000.f, 128.f)) < 20.f);
+  CHECK(mg::bioSnrDb(mg::bioPreset(mg::BIO_ECG), 0.f) == 0.f);
+}
+
+// A crude ECG, as a function of time SINCE the beat: a narrow biphasic QRS with a T wave after it
+// big enough to fool a plain threshold. The T wave is the point - rejecting it is what the slope
+// emphasis and the refractory period are for.
+static float ecgComplex(double ph) {
+  if (ph < 0 || ph > 0.45) return 0.f;
+  double v = 0.30 * exp(-pow((ph - 0.22) / 0.06, 2.0));       // T wave, 30% of R, broad
+  v -= 0.25 * exp(-pow((ph - 0.018) / 0.006, 2.0));           // Q
+  v += 1.00 * exp(-pow((ph - 0.030) / 0.007, 2.0));           // R
+  v -= 0.35 * exp(-pow((ph - 0.044) / 0.008, 2.0));           // S
+  return (float)v;
+}
+
+// Feed a detector a recording whose beats are at chosen times. Phase has to be measured from the
+// last BEAT, not from absolute time modulo a period - with a changing interval those are not the
+// same thing, and getting it wrong produces a stimulus with no steady rhythm in it at all.
+struct EcgGen {
+  double t = 0, nextBeat = 0, lastBeat = -10;
+  // rrSec(k) gives the interval before beat k.
+  int placed = 0;
+  // Returns how many beats the detector accepted, which is not the same as how many intervals it
+  // kept: the HRV ring only holds the newest BEAT_RR_MAX of them.
+  template <typename F>
+  int run(mg::BeatDetect& b, float fs, double seconds, F rrSec) {
+    int k = 0, hits = 0;
+    const int n = (int)(seconds * fs);
+    for (int i = 0; i < n; i++) {
+      t = i / (double)fs;
+      if (t >= nextBeat) { lastBeat = nextBeat; nextBeat += rrSec(k++); placed++; }
+      const float wander = (float)(0.08 * sin(2 * M_PI * 0.25 * t));
+      if (b.push(ecgComplex(t - lastBeat) + wander)) hits++;
+    }
+    return hits;
+  }
+};
+
+static void testBeat() {
+  const float fs = 500.f;
+
+  // ---- 72 bpm, 60 seconds ----
+  mg::BeatDetect b;
+  b.configure(fs);
+  const double rr = 60.0 / 72.0;
+  EcgGen g;
+  const int found = g.run(b, fs, 60.0, [rr](int) { return rr; });
+  // Every beat but the first second's worth, spent learning the scale - and no extras: the T wave
+  // in this stimulus is 30% of the R wave and must not be counted.
+  CHECK(found >= g.placed - 3 && found <= g.placed);
+  CHECK(b.count() == mg::BEAT_RR_MAX);           // the ring holds the newest, and is full
+  CHECK(near(b.bpm(), 72.0, 1.5));
+  CHECK(near(b.meanRrMs(), 1000.0 * rr, 8.0));
+  CHECK(b.count() > 30);
+  // A metronome has no variability. Allow a little for the sample grid quantising the interval.
+  CHECK(b.sdnnMs() < 4.f);
+  CHECK(b.rmssdMs() < 6.f);
+  CHECK(b.pnn50() == 0.f);
+
+  // ---- a different rate is found without retuning anything ----
+  mg::BeatDetect fastB;
+  fastB.configure(fs);
+  EcgGen gf;
+  gf.run(fastB, fs, 40.0, [](int) { return 60.0 / 150.0; });
+  CHECK(near(fastB.bpm(), 150.0, 4.0));
+
+  // ---- variability shows up in the statistics, and in the right one ----
+  // Intervals alternating +/- 60 ms around 1000 ms: a big beat-to-beat change with almost no drift,
+  // so RMSSD and pNN50 must see it and SDNN must stay small-ish. That asymmetry IS the measurement.
+  mg::BeatDetect v;
+  v.configure(fs);
+  EcgGen gv;
+  gv.run(v, fs, 60.0, [](int k) { return (k & 1) ? 1.06 : 0.94; });
+  CHECK(v.count() > 20);
+  CHECK(v.rmssdMs() > 90.f);                 // ~120 ms of alternation
+  CHECK(v.pnn50() > 0.9f);
+  CHECK(v.sdnnMs() < v.rmssdMs());           // the slow part cancels in RMSSD, not in SDNN
+
+  // ---- confidence: missed beats look like enormous variability, and must not be reported as it ----
+  CHECK(b.confident() && b.cv() < 0.02f);          // the clean 72 bpm run
+  CHECK(v.confident());                            // real alternation is still confident
+  mg::BeatDetect miss;
+  miss.configure(fs);
+  // Intervals of 800 and 1600 ms: what a detector that drops every other beat produces. The mean
+  // is a believable 1200 ms and the rate a believable 50 bpm - which is exactly why the scatter,
+  // not the mean, has to be what decides whether to show it.
+  for (int i = 0; i < 12; i++) {
+    miss.rrMs[miss.rrW] = (i & 1) ? 1600.f : 800.f;
+    miss.rrW = (miss.rrW + 1) % mg::BEAT_RR_MAX;
+    miss.rrN++;
+  }
+  CHECK(near(miss.meanRrMs(), 1200.0, 1.0));
+  CHECK(miss.cv() > 0.3f);
+  CHECK(!miss.confident());
+  mg::BeatDetect few;
+  few.configure(fs);
+  few.rrMs[0] = 900.f; few.rrW = 1; few.rrN = 1;
+  CHECK(!few.confident());                         // one interval is not a measurement
+
+  // ---- flat input produces no beats, rather than beats made of noise ----
+  mg::BeatDetect flat;
+  flat.configure(fs);
+  int spurious = 0;
+  for (int i = 0; i < (int)(20 * fs); i++) spurious += flat.push(0.001f * sinf(0.01f * i)) ? 1 : 0;
+  CHECK(flat.bpm() == 0.f || spurious < 3);
+  CHECK(!flat.confident());
+
+  // ---- the statistics themselves, against hand arithmetic ----
+  mg::BeatDetect st;
+  st.configure(fs);
+  const float got[5] = {800.f, 900.f, 800.f, 900.f, 800.f};
+  for (int i = 0; i < 5; i++) { st.rrMs[st.rrW] = got[i]; st.rrW = (st.rrW + 1) % mg::BEAT_RR_MAX; st.rrN++; }
+  CHECK(near(st.meanRrMs(), 840.0, 0.01));
+  CHECK(near(st.sdnnMs(), 54.7723, 0.01));         // sd of {800,900,800,900,800}, n-1
+  CHECK(near(st.rmssdMs(), 100.0, 0.01));          // every successive difference is 100
+  CHECK(near(st.pnn50(), 1.0, 0.001));
+  CHECK(near(st.lastRrMs(), 800.0, 0.01));
+  CHECK(st.rrAt(0) == 800.f && st.rrAt(1) == 900.f);
+
+  // The ring keeps the newest BEAT_RR_MAX intervals, oldest first, and does not wrap into nonsense.
+  mg::BeatDetect ring;
+  ring.configure(fs);
+  for (int i = 0; i < mg::BEAT_RR_MAX + 10; i++) {
+    ring.rrMs[ring.rrW] = 500.f + i;
+    ring.rrW = (ring.rrW + 1) % mg::BEAT_RR_MAX;
+    if (ring.rrN < mg::BEAT_RR_MAX) ring.rrN++;
+  }
+  CHECK(ring.count() == mg::BEAT_RR_MAX);
+  CHECK(ring.rrAt(0) == 510.f);
+  CHECK(ring.rrAt(mg::BEAT_RR_MAX - 1) == 500.f + mg::BEAT_RR_MAX + 9);
+  CHECK(ring.rrAt(-1) == 0.f && ring.rrAt(mg::BEAT_RR_MAX) == 0.f);
+}
+
 static void testProbeCfg() {
   mg::ProbeCfg c;
   bool pinsOk = true;
@@ -362,12 +650,34 @@ static void testProbeCfg() {
 
   CHECK(!mg::pcfgFromJson("{nope", 5, c, &pinsOk));
 
+  // The ADS pins are digital and may sit anywhere ordinary, but they still have to be unique.
+  const char* adsDoc =
+    "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"aSck\":12,\"aMiso\":13,"
+    "\"aMosi\":11,\"aCs\":10,\"aDrdy\":9},"
+    "\"ads\":{\"chip\":2,\"kind\":3,\"gain\":0,\"sps\":0,\"vref\":2.5,\"intref\":false,"
+    "\"notch\":true,\"nhz\":50,\"pair\":1}}";
+  CHECK(mg::pcfgFromJson(adsDoc, strlen(adsDoc), c, &pinsOk));
+  CHECK(pinsOk);
+  CHECK(c.ads.chip == mg::ADS_1256 && c.ads.kind == mg::BIO_ENG);
+  CHECK(c.ads.gain == 0.f && c.ads.sps == 0.f);     // 0 = take the preset's
+  CHECK(c.ads.notchHz == 50 && c.ads.pair == 1 && !c.ads.intRef);
+  CHECK(c.pins.aSck == 12 && c.pins.aDrdy == 9);
+  const char* adsDup = "{\"pins\":{\"hallC\":1,\"aSck\":12,\"aMiso\":12}}";
+  CHECK(mg::pcfgFromJson(adsDup, strlen(adsDup), c, &pinsOk));
+  CHECK(!pinsOk);
+  // A document from before the front end existed describes a board without one.
+  const char* old2 = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4}}";
+  CHECK(mg::pcfgFromJson(old2, strlen(old2), c, &pinsOk));
+  CHECK(pinsOk && c.pins.aSck == -1 && c.pins.aCs == -1);
+  CHECK(c.ads.chip == mg::ADS_NONE);
+
   // What the board writes, the board reads back: every field, through the text.
   mg::ProbeCfg w;
   w.setDefaults();
-  w.pins = mg::ProbePins{1, 2, 3, 4, 7, 17, 8, 9};
+  w.pins = mg::ProbePins{1, 2, 3, 4, 7, 17, 8, 9, 12, 13, 11, 10, 14};
   w.pk = mg::PickupUi{120.f, 254.5f, 0.0996f, 1.5f, 0.25f, 1500.f, 0.015f};
   w.qmc = mg::QmcUi{false, 1, 2, 0};
+  w.ads = mg::AdsUi{mg::ADS_1220, mg::BIO_EEG, 64.f, 330.f, 2.048f, true, true, 50, 1};
   char doc2[512];
   const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
   CHECK(wrote > 0 && wrote < (int)sizeof doc2);
@@ -380,6 +690,9 @@ static void testProbeCfg() {
   CHECK(near(r.pk.biasHz, 0.25, 1e-3) && near(r.pk.tauSec, 0.015, 1e-4));
   CHECK(r.pk.exciteHz == 1500.f);
   CHECK(r.qmc.on == false && r.qmc.mode == 1 && r.qmc.odr == 2 && r.qmc.rng == 0);
+  CHECK(r.ads.chip == mg::ADS_1220 && r.ads.kind == mg::BIO_EEG);
+  CHECK(r.ads.gain == 64.f && r.ads.sps == 330.f && r.ads.notchHz == 50 && r.ads.pair == 1);
+  CHECK(near(r.ads.vref, 2.048, 1e-4));
 }
 
 static void testPickup() {
@@ -682,6 +995,9 @@ int main() {
   testLink();
   testPickup();
   testProbeCfg();
+  testAds();
+  testBio();
+  testBeat();
   testConfig();
   testGh();
   if (failures) {

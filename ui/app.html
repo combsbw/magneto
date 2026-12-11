@@ -1206,7 +1206,7 @@ function drawChart(cv,opt){
   const stepY=niceStep(y1-y0);
   for(let v=Math.ceil(y0/stepY)*stepY;v<=y1;v+=stepY){
     const y=Y(v);g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
-    g.fillText(fmtTick(v),3,y+3);}
+    g.fillText(fmtTick(snapTick(v,stepY)),3,y+3);}
   // x labels
   if(opt.x0!==undefined&&opt.x1!==undefined){
     const stepX=niceStep(opt.x1-opt.x0);
@@ -1214,7 +1214,7 @@ function drawChart(cv,opt){
     for(let v=Math.ceil(opt.x0/stepX)*stepX;v<=opt.x1;v+=stepX){
       const x=padL+iw*((v-opt.x0)/(opt.x1-opt.x0||1));
       g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.strokeStyle=line;g.stroke();
-      g.fillText(fmtTick(v)+(opt.xu||''),x,H-5);}
+      g.fillText(fmtTick(snapTick(v,stepX))+(opt.xu||''),x,H-5);}
     g.textAlign='left';
   }
   // zero line
@@ -1258,6 +1258,9 @@ function drawChart(cv,opt){
     const x=padL+iw*opt.marker;g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.stroke();g.setLineDash([]);}
   g.fillStyle=ink;
 }
+/* Ticks are walked by repeated addition, so the one that should land exactly on zero arrives as
+   -5.6e-16 and gets printed in full. Anything a millionth of a step away from zero IS zero. */
+function snapTick(v,step){return Math.abs(v)<Math.abs(step)*1e-6?0:v;}
 function fmtTick(v){const a=Math.abs(v);
   if(a>=1e6)return(v/1e6).toFixed(1)+'M';if(a>=10000)return(v/1000).toFixed(0)+'k';
   if(a>=1000)return(v/1000).toFixed(1)+'k';if(a>=100)return v.toFixed(0);

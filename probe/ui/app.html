@@ -402,6 +402,23 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="pickNote"></div>
   </div>
 
+  <div class="card hide" id="bioCard">
+    <h2>Biopotential <span class="sp"></span><span class="small mut mono" id="bioSrc"></span></h2>
+    <div class="chbar mb8">
+      <div class="seg" id="bioKind">
+        <button data-k="1" class="on">Cardiac</button>
+        <button data-k="2">Muscle</button>
+        <button data-k="3">Nerve</button>
+        <button data-k="4">EEG</button>
+      </div>
+    </div>
+    <div class="tiles" id="bioTiles"></div>
+    <div class="note warn hide mt8" id="bioWarn"></div>
+    <div class="ch h200 mt8"><canvas id="chBio"></canvas><div class="cap" id="bioCap"></div></div>
+    <div class="chips mt8"><button class="chip" id="bioClr">Clear stats and beats</button></div>
+    <div class="note small mt8" id="bioNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -467,6 +484,17 @@ details.fold>div{padding-bottom:11px}
   </div>
 
   <div class="card">
+    <h2>Biopotential front end</h2>
+    <div class="fields" id="adsFields"></div>
+    <div class="note small mt8">A biopotential is a differential voltage between two skin electrodes
+      sitting on top of an electrode offset three to five orders of magnitude larger than itself.
+      That offset, not the signal, is what limits the usable gain - so the front end blocks it with
+      AC coupling first, and only then is a gain of 32 or 128 sensible.</div>
+    <div class="wire" id="adsWire"></div>
+    <div id="adsCalc"></div>
+  </div>
+
+  <div class="card">
     <h2>Magnetometer</h2>
     <div class="fields" id="qmcFields"></div>
   </div>
@@ -526,7 +554,7 @@ function drawChart(cv,opt){
   const stepY=niceStep(y1-y0);
   for(let v=Math.ceil(y0/stepY)*stepY;v<=y1;v+=stepY){
     const y=Y(v);g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
-    g.fillText(fmtTick(v),3,y+3);}
+    g.fillText(fmtTick(snapTick(v,stepY)),3,y+3);}
   // x labels
   if(opt.x0!==undefined&&opt.x1!==undefined){
     const stepX=niceStep(opt.x1-opt.x0);
@@ -534,7 +562,7 @@ function drawChart(cv,opt){
     for(let v=Math.ceil(opt.x0/stepX)*stepX;v<=opt.x1;v+=stepX){
       const x=padL+iw*((v-opt.x0)/(opt.x1-opt.x0||1));
       g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.strokeStyle=line;g.stroke();
-      g.fillText(fmtTick(v)+(opt.xu||''),x,H-5);}
+      g.fillText(fmtTick(snapTick(v,stepX))+(opt.xu||''),x,H-5);}
     g.textAlign='left';
   }
   // zero line
@@ -578,6 +606,9 @@ function drawChart(cv,opt){
     const x=padL+iw*opt.marker;g.beginPath();g.moveTo(x,padT);g.lineTo(x,H-padB);g.stroke();g.setLineDash([]);}
   g.fillStyle=ink;
 }
+/* Ticks are walked by repeated addition, so the one that should land exactly on zero arrives as
+   -5.6e-16 and gets printed in full. Anything a millionth of a step away from zero IS zero. */
+function snapTick(v,step){return Math.abs(v)<Math.abs(step)*1e-6?0:v;}
 function fmtTick(v){const a=Math.abs(v);
   if(a>=1e6)return(v/1e6).toFixed(1)+'M';if(a>=10000)return(v/1000).toFixed(0)+'k';
   if(a>=1000)return(v/1000).toFixed(1)+'k';if(a>=100)return v.toFixed(0);
@@ -627,7 +658,7 @@ function api(path,opt){
 const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
 
 let ST=null,fails=0;
-const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null};
+const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,bio:null};
 function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
@@ -670,6 +701,25 @@ function buildSettings(){
   $('#pickFields').innerHTML=PICK_FIELDS.map(([k,lab,u,st])=>
     '<div><label>'+lab+'</label><input class="num" type="number" step="'+st+'" data-pk="'+k+'">'+
     '<div class="u">'+u+'</div></div>').join('');
+  $('#adsFields').innerHTML=
+    '<div><label>Converter</label><select class="txt" data-ads="chip"><option value="0">none</option>'+
+    '<option value="1">ADS1220</option><option value="2">ADS1256</option></select></div>'+
+    '<div><label>Signal</label><select class="txt" data-ads="kind"><option value="1">cardiac</option>'+
+    '<option value="2">muscle</option><option value="3">nerve</option><option value="4">EEG</option></select></div>'+
+    '<div><label>Gain</label><select class="txt" data-ads="gain"><option value="0">preset</option>'+
+    [1,2,4,8,16,32,64,128].map(g=>'<option value="'+g+'">'+g+'x</option>').join('')+'</select></div>'+
+    '<div><label>Data rate</label><input class="num" type="number" step="10" data-ads="sps">'+
+    '<div class="u">SPS, 0 = preset</div></div>'+
+    '<div><label>Input pair</label><select class="txt" data-ads="pair"><option value="0">AIN0 / AIN1</option>'+
+    '<option value="1">AIN2 / AIN3</option></select></div>'+
+    '<div><label>Reference</label><select class="txt" data-ads="intref"><option value="1">internal 2.048 V</option>'+
+    '<option value="0">external</option></select></div>'+
+    '<div><label>External V<sub>REF</sub></label><input class="num" type="number" step="0.001" data-ads="vref">'+
+    '<div class="u">volts</div></div>'+
+    '<div><label>Mains notch</label><select class="txt" data-ads="notch"><option value="1">on</option>'+
+    '<option value="0">off</option></select></div>'+
+    '<div><label>Mains frequency</label><select class="txt" data-ads="nhz"><option value="60">60 Hz</option>'+
+    '<option value="50">50 Hz</option></select></div>';
   $('#qmcFields').innerHTML=
     '<div><label>Fitted</label><select class="txt" data-qmc="on"><option value="1">yes</option>'+
     '<option value="0">no</option></select></div>'+
@@ -693,6 +743,17 @@ function buildSettings(){
       const af=$('[data-pk=area]');if(af)af.value=CFG.pickup.area;
     }else CFG.pickup[k]=v;
     cfgTouch();});
+  $('#adsFields').addEventListener('change',e=>{
+    const el=e.target.closest('[data-ads]');if(!el)return;
+    const k=el.dataset.ads;
+    if(k==='intref'||k==='notch')CFG.ads[k]=el.value==='1';
+    else CFG.ads[k]=Number(el.value);
+    if(k==='kind'){CFG.ads.gain=0;CFG.ads.sps=0;}   // a preset sets band, rate and gain together
+    cfgTouch();fillSettings();});
+  $('#adsFields').addEventListener('input',e=>{
+    const el=e.target.closest('input[data-ads]');if(!el)return;
+    const v=Number(el.value);if(!Number.isFinite(v))return;
+    CFG.ads[el.dataset.ads]=v;cfgTouch();});
   $('#qmcFields').addEventListener('change',e=>{
     const el=e.target.closest('[data-qmc]');if(!el)return;
     CFG.qmc[el.dataset.qmc]=el.dataset.qmc==='on'?(el.value==='1'):Number(el.value);
@@ -709,6 +770,10 @@ function fillSettings(){
     const k=el.dataset.pk;
     if(k==='dia'){const a=CFG.pickup.area||0;el.value=a>0?(Math.round(Math.sqrt(4*a/Math.PI)*10)/10):'';}
     else el.value=CFG.pickup[k];});
+  $$('[data-ads]').forEach(el=>{
+    if(el===document.activeElement)return;
+    const k=el.dataset.ads,v=CFG.ads[k];
+    el.value=(k==='intref'||k==='notch')?(v?'1':'0'):String(v);});
   $$('[data-qmc]').forEach(el=>{
     if(el===document.activeElement)return;
     const k=el.dataset.qmc;
@@ -788,6 +853,141 @@ function drawPickWire(){
   'passes a 1 &#181;s edge; raise C1 to trade edge fidelity for noise. R2/R3 hold the coil at 1.65 V '+
   'so a swing of either polarity fits the ADC - the firmware finds that midpoint itself, so its '+
   'exact value never has to be entered.</div>';
+}
+
+/* The board computes the front end (bio.h) and sends the values; the page only draws them. One
+   implementation means the drawing and the firmware cannot disagree about what is recommended. */
+function fmtR(r){return r>=1e6?(r/1e6)+' M':(r>=1e3?(r/1e3)+' k':r+' ');}
+function fmtC(c){if(!(c>0))return '-';
+  if(c>=1e-6)return fmt(c*1e6,c*1e6>=10?0:1)+' µF';
+  if(c>=1e-9)return fmt(c*1e9,c*1e9>=10?0:1)+' nF';
+  return fmt(c*1e12,c*1e12>=10?0:1)+' pF';}
+
+function drawBioWire(){
+  const s=ST;if(!s)return;
+  const el=$('#adsWire');if(!el)return;
+  const Rs=fmtR(s.feRs)+'\u03A9', Cd=fmtC(s.feCd), Cc=fmtC(s.feCc), Cin=fmtC(s.feCin), Rb=fmtR(s.feRb)+'\u03A9';
+  el.innerHTML=
+  '<svg viewBox="0 0 570 212" xmlns="http://www.w3.org/2000/svg">'+
+  // ---- top leg: electrode -> coupling cap -> bias junction -> series R -> AIN+
+  '<text class="n" x="6" y="20">electrode +</text>'+
+  '<path class="w" d="M20 46 h40"/>'+
+  '<path class="w" d="M60 34 v24 M68 34 v24"/><text x="44" y="70">'+Cin+'</text>'+
+  '<path class="w" d="M68 46 h62"/>'+
+  '<rect class="w" x="130" y="39" width="40" height="14"/><text x="132" y="34">'+Rs+'</text>'+
+  '<path class="w" d="M170 46 h170"/>'+
+  '<text class="n" x="300" y="38">AIN+</text>'+
+  // ---- bottom leg, mirrored
+  '<text class="n" x="6" y="186">electrode &#8722;</text>'+
+  '<path class="w" d="M20 146 h40"/>'+
+  '<path class="w" d="M60 134 v24 M68 134 v24"/><text x="44" y="126">'+Cin+'</text>'+
+  '<path class="w" d="M68 146 h62"/>'+
+  '<rect class="w" x="130" y="139" width="40" height="14"/><text x="132" y="170">'+Rs+'</text>'+
+  '<path class="w" d="M170 146 h170"/>'+
+  '<text class="n" x="300" y="162">AIN&#8722;</text>'+
+  // ---- bias resistors, one per leg, down to the VCM rail
+  '<path class="w" d="M100 46 v10"/>'+
+  '<rect class="w" x="92" y="56" width="16" height="30"/><text x="114" y="66">'+Rb+'</text>'+
+  '<path class="w" d="M100 86 v10"/>'+
+  '<path class="w" d="M100 146 v-10"/>'+
+  '<rect class="w" x="92" y="106" width="16" height="30"/><text x="114" y="132">'+Rb+'</text>'+
+  '<path class="w" d="M100 106 v-10"/>'+
+  '<path class="w" d="M100 96 h150"/><text class="n" x="254" y="100">V<tspan dy="2">CM</tspan></text>'+
+  // ---- common-mode caps, one per leg to the same rail
+  '<path class="w" d="M210 46 v18 M198 64 h24 M198 72 h24 M210 72 v24"/>'+
+  '<text x="226" y="70">'+Cc+'</text>'+
+  '<path class="w" d="M210 146 v-18 M198 128 h24 M198 120 h24 M210 120 v-24"/>'+
+  '<text x="226" y="132">'+Cc+'</text>'+
+  // ---- the differential cap, straight between the two legs
+  '<path class="w" d="M285 46 v38 M275 84 h20 M275 92 h20 M285 92 v54"/>'+
+  '<text x="299" y="82">'+Cd+'</text>'+
+  // ---- the converter
+  '<rect class="w" x="340" y="20" width="218" height="152" rx="6" fill="none"/>'+
+  '<text class="n" x="352" y="42">'+(s.adChip===2?'ADS1256':'ADS1220')+'</text>'+
+  '<text x="352" y="62">PGA &#215;'+fmt(s.adGain,0)+'</text>'+
+  '<text x="352" y="80">'+fmt(s.adSps,0)+' SPS</text>'+
+  '<text x="352" y="98">1 LSB = '+fmt(s.adLsb*1000,1)+' nV</text>'+
+  '<text x="352" y="116">FSR &#177;'+fmt(s.adFsr/1000,2)+' mV</text>'+
+  '<text x="352" y="134">noise '+fmt(s.adNoise,2)+' &#181;V rms</text>'+
+  '<text x="352" y="158">V<tspan dy="2">CM</tspan><tspan dy="-2"> window '+
+    (s.vcmOk?(fmt(s.vcmLo,2)+'-'+fmt(s.vcmHi,2)+' V'):'none at this gain')+'</tspan></text>'+
+  // ---- driven reference, out of the way underneath
+  '<path class="p" d="M340 196 h-220 v-100"/>'+
+  '<text class="n" x="346" y="200">driven reference &#8594; third electrode</text>'+
+  '</svg>'+
+  '<div class="small mut" style="padding:4px 6px 2px">'+
+  'The two legs must match. The differential capacitor is ten times the common-mode ones, so a '+
+  'tolerance mismatch between the legs cannot turn mains hum into signal - and the series '+
+  'resistors have to be the same part, not just the same value. The driven reference electrode '+
+  'holds the body near V<sub>CM</sub>, which is what keeps both inputs inside the PGA\'s '+
+  'common-mode window instead of relying on the body happening to sit there.</div>';
+
+  const rows=[
+    ['AC coupling',fmtC(s.feCin)+' with '+fmtR(s.feRb)+'Ω',fmt(s.feHp,2)+' Hz high-pass'],
+    ['Differential low-pass',fmtC(s.feCd)+' across the pair',fmt(s.feDiff,0)+' Hz'],
+    ['Common-mode low-pass',fmtC(s.feCc)+' each leg',fmt(s.feCm/1000,1)+' kHz'],
+    ['Band in use','',fmt(s.adHp,2)+' to '+fmt(s.adLp,0)+' Hz'],
+    ['PGA common-mode window','',s.vcmOk?(fmt(s.vcmLo,2)+' to '+fmt(s.vcmHi,2)+' V'):'none at this gain'],
+    ['Signal vs converter noise',fmt(s.adTyp,0)+' µV typical',fmt(s.adSnr,0)+' dB']];
+  $('#adsCalc').innerHTML=rows.map(r=>
+    '<div class="kv"><span class="mut">'+r[0]+'</span><span class="small mut">'+r[1]+'</span><b>'+r[2]+'</b></div>').join('');
+}
+
+function renderBio(){
+  const s=ST,card=$('#bioCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.adChip);
+  if(!s.adChip)return;
+  $$('#bioKind button').forEach(b=>b.classList.toggle('on',Number(b.dataset.k)===Number(s.adKind)));
+  const t=[
+    tileHtml('Signal RMS',fmt(s.adRms,s.adRms>=100?0:2),'µV','in the band'),
+    tileHtml('Peak to peak',fmt(s.adPp,s.adPp>=100?0:1),'µV','since clear'),
+    tileHtml('Noise floor',fmt(s.adNoise,2),'µV','the converter\'s own'),
+    tileHtml('Headroom',fmt(s.adSnr,0),'dB','typical signal vs floor'),
+    tileHtml('Rate',fmt(s.adSps,0),'SPS',fmt(s.adGain,0)+'x, '+fmt(s.adLsb*1000,0)+' nV/LSB')];
+  if(Number(s.adKind)===1){
+    t.push(tileHtml('Heart rate',s.adBeatOk?fmt(s.adBpm,0):'—','bpm',
+      s.adBeatOk?(fmt(s.adRr,0)+' ms mean'):(s.adBeats?'intervals inconsistent':'no beats yet')));
+    if(s.adBeatOk){
+      t.push(tileHtml('RMSSD',fmt(s.adRmssd,1),'ms','beat to beat'));
+      t.push(tileHtml('SDNN',fmt(s.adSdnn,1),'ms','overall'));
+      t.push(tileHtml('pNN50',fmt(s.adPnn*100,0),'%','> 50 ms apart'));
+    }
+  }
+  $('#bioTiles').innerHTML=t.join('');
+  $('#bioSrc').textContent=s.adOn?(s.adOk?'live':'no samples'):'not answering';
+  $('#bioSrc').style.color=s.adOn&&s.adOk?'':'var(--bad)';
+
+  const w=$('#bioWarn');
+  let warn='';
+  if(!s.adOn)warn='<b>The converter is not answering.</b> Its registers did not read back what was '+
+    'written, which means the SPI wiring or the chip selection is wrong - not that the signal is small.';
+  else if(s.adSat)warn='<b>The input is at a rail.</b> That is the electrode offset, not the signal: '+
+    'check the AC coupling, or drop the gain until the front end settles.';
+  else if(!s.adFits)warn='<b>This signal does not fit this converter.</b> A '+fmt(s.adLp,0)+' Hz band '+
+    'needs about '+fmt(s.adLp*5,0)+' SPS and the ADS1220 stops at 2000; the ADS1256 reaches 30 kSPS.';
+  else if(s.adMeas>0&&s.adMeas<s.adSps*0.7)warn='<b>Samples are being dropped.</b> The converter is '+
+    'producing '+fmt(s.adSps,0)+' SPS and the board is only reading '+fmt(s.adMeas,0)+' - what is on '+
+    'screen is a subsampled trace, not the signal.';
+  else if(s.adSnr<20)warn='<b>The converter is the limit here.</b> A '+fmt(s.adTyp,0)+' µV signal '+
+    'against a '+fmt(s.adNoise,2)+' µV floor is '+fmt(s.adSnr,0)+' dB - averaging will not rescue it, '+
+    'a lower data rate or a higher gain might.';
+  w.innerHTML=warn;
+  w.classList.toggle('hide',!warn);
+
+  $('#bioNote').innerHTML=Number(s.adKind)===1
+    ?'Beats are found by slope, not amplitude: differentiate, square, integrate over a QRS width, '+
+     'then an adaptive threshold with a 200 ms refractory period. HRV is only shown when the '+
+     'intervals are consistent enough to be beats rather than missed ones.'
+    :'The band and the data rate come from the signal: '+fmt(s.adHp,2)+' to '+fmt(s.adLp,0)+' Hz at '+
+     fmt(s.adSps,0)+' SPS. The front end in Settings is drawn from the same numbers.';
+}
+
+function bioDraw(){
+  const r=SCOPE.bio;if(!r||!r.n)return;
+  drawChart($('#chBio'),{n:r.n,series:[{ys:r.a,color:cssVar('--acc')}],
+    x0:-r.n/(r.fs||1),x1:0,xu:'s'});
+  $('#bioCap').textContent='µV at the electrodes, band-passed · '+fmt(r.fs,0)+' SPS';
 }
 
 function renderPick(){
@@ -939,6 +1139,11 @@ $('#qZero').onclick=()=>cmd('qzero');
 $('#qZeroClr').onclick=()=>cmd('qzeroclear');
 $('#qClrMax').onclick=()=>cmd('qclearmax');
 $('#pickClr').onclick=()=>cmd('pkclear');
+$('#bioClr').onclick=()=>cmd('adclear');
+$('#bioKind').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+  $$('#bioKind button').forEach(x=>x.classList.toggle('on',x===b));
+  if(CFG){CFG.ads.kind=Number(b.dataset.k);CFG.ads.gain=0;CFG.ads.sps=0;}
+  cmd('adkind','&k='+b.dataset.k).then(()=>{cfgRev=0;});});
 /* Active mode is a live control, not a settings edit: it goes out as a command and the board folds
    it into its own saved document, so the Settings tab sees the same number next time it reads. */
 const excPush=()=>{
@@ -969,7 +1174,13 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();renderPick();
+  connPaint();renderLive();renderQmc();renderPick();renderBio();
+  // The front end's own trace, only while its card is on screen.
+  if(ST&&ST.adChip&&TAB==='live'){
+    const r=await apiQuiet('/api/bio');
+    if(r&&r.n)SCOPE.bio=r;
+    bioDraw();
+  }
   if(ST){
     const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
     if(act==='pull')await cfgPull();
@@ -977,7 +1188,7 @@ async function tick(){
     lastUp=ST.up;
     if(!CFG&&!cfgPushing)await cfgPull();
   }
-  if(TAB==='set'){renderDev();fillSettings();}
+  if(TAB==='set'){renderDev();fillSettings();drawBioWire();}
   if(TAB==='scope'&&ST){
     const k=(turn++)%3;
     if(k===0){const r=await apiQuiet('/api/wave?ch='+SCOPE.ch+'&us='+SCOPE.us+'&trig='+(SCOPE.trig?1:0));
@@ -987,7 +1198,9 @@ async function tick(){
   }
   setTimeout(tick,document.hidden?2000:(TAB==='scope'?250:400));
 }
-addEventListener('resize',debounce(()=>{if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}},200));
+addEventListener('resize',debounce(()=>{
+  if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
+  if(TAB==='live')bioDraw();},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
 $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));

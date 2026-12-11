@@ -193,6 +193,68 @@ along with turns, area (entered directly or from a diameter), the gain of whatev
 coil and the ADC, and the two corner frequencies. The page draws the front end it is describing.
 `probe/pickup.h` is pure C++ and `test/host_test.cpp` covers all of it against analytic answers.
 
+### Biopotentials: ADS1220 / ADS1256
+
+The probe can carry an external 24-bit converter on SPI - an **ADS1220** (4 channels, 2 kSPS, PGA
+to 128, internal 2.048 V reference) or an **ADS1256** (8 channels, 30 kSPS, PGA to 64) - for signals
+the ESP32's own ADC cannot see at all. `probe/ads.h` holds the register encodings and the
+arithmetic, checked in `test/host_test.cpp` against the datasheets (SBAS501D, SBAS288K) including
+TI's own worked examples.
+
+The difference that matters most between the two parts is the full-scale range:
+
+| | full scale | 1 LSB |
+|---|---|---|
+| ADS1220 | ±V<sub>REF</sub> / gain | V<sub>REF</sub> / (gain · 2²³) |
+| ADS1256 | ±2·V<sub>REF</sub> / gain | V<sub>REF</sub> / (gain · 2²²) |
+
+Getting that factor of two backwards scales every reading by two, silently and plausibly, which is
+the kind of error that survives a bench test. There is a test for it, and another checking the
+conversion against a real ADS1220 capture.
+
+Three facts about a biopotential drive the whole design, and the page states all three rather than
+hiding them:
+
+1. **It is small.** An EEG rhythm is tens of microvolts; a nerve action potential is single digits.
+2. **It arrives on top of an electrode offset three to five orders of magnitude larger.** Two
+   Ag/AgCl electrodes differ by up to a few hundred millivolts of half-cell potential, and it
+   drifts. DC-couple that into a gain of 128 and the amplifier sits on a rail - so the usable gain
+   is set by the offset, not by the signal, until the offset is blocked. The front end AC-couples.
+3. **The body is an antenna.** Mains hum arrives on both electrodes nearly equally, so rejecting it
+   is the differential amplifier's job - but only if the two inputs see the same impedance. An
+   input network whose legs do not match converts common mode into differential mode, and no
+   filtering afterwards undoes it. Hence the differential capacitor being ten times the
+   common-mode ones, and the note that the series resistors must be the same part.
+
+`probe/bio.h` carries a preset per modality - cardiac, muscle, nerve, EEG - each one a band, a
+typical and maximum amplitude, a data rate and a gain, and from those it computes the front-end
+component values (E12, so they exist on a reel) and the corner frequencies they actually produce.
+**The board computes them and the page draws them**, rather than the arithmetic being mirrored in
+JavaScript, so the schematic in Settings and the firmware cannot disagree.
+
+Three things the page says out loud because they are easy to get wrong:
+
+- **The PGA's common-mode window.** From the ADS1220 datasheet: V<sub>CM</sub> ≥ AVSS + ¼(AVDD −
+  AVSS), V<sub>CM</sub> ≥ AVSS + 0.2 + ½·gain·V<sub>IN(MAX)</sub>, and V<sub>CM</sub> ≤ AVDD − 0.2 −
+  ½·gain·V<sub>IN(MAX)</sub>. At a high enough gain there is **no** valid common-mode voltage at
+  all, which is the real answer to "why does it read a rail".
+- **The converter's own noise floor**, from the datasheet's measured table rather than from the LSB
+  size, next to the typical signal amplitude. A 5 µV nerve potential against a 0.7 µV floor is
+  about 17 dB, and the page says so instead of implying 24 bits means 24 bits.
+- **When the part cannot do the job.** A 3 kHz nerve band needs roughly 15 kSPS and the ADS1220
+  stops at 2 kSPS in turbo mode. That is a fact about the part, so the page refuses to pretend.
+
+`probe/beat.h` finds beats and computes HRV. Detection is Pan-Tompkins in its essentials -
+differentiate, square, integrate over a QRS width, adaptive threshold, 200 ms refractory - plus one
+addition: an adaptive threshold on its own will lock on to anything periodic, because it rescales
+until whatever is there crosses it, so a slow sine with no beat in it yields a perfectly steady
+"heart rate". What separates a beat from a wave is **concentration**: a QRS puts its energy into
+30 ms of an 800 ms cycle, so its peak towers over the cycle's own average while a sine's peak is
+barely twice its average. SDNN, RMSSD and pNN50 come off the same interval ring, and are shown only
+when the intervals are **consistent enough to be beats rather than missed ones** - one dropped
+detection doubles an interval, and that produces a believable mean with impossible scatter. It is
+shared code on purpose: the chest strap and the pulse oximeter will produce the same intervals.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's
