@@ -73,10 +73,17 @@ help:
 ports:
 	$(CLI) board list
 
+# NimBLE rather than the core's Bluedroid stack: the probe reaches a Bluetooth heart-rate strap
+# while already running Wi-Fi, a soft AP, ESP-NOW and a continuous DMA ADC, and Bluedroid wants
+# about 100 kB more RAM for the same job. Pinned, because NimBLE 2.x changed its API.
+NIMBLE_VER := 1.4.3
+
 deps:
 	$(CLI) core update-index --additional-urls $(ESP32_URL)
 	$(CLI) core install $(CORE)@$(CORE_VER) --additional-urls $(ESP32_URL)
+	$(CLI) lib install "NimBLE-Arduino@$(NIMBLE_VER)"
 	@echo "Core $(CORE_VER) installed. OTA libraries (ArduinoOTA, Update, WebServer, DNSServer, ESPmDNS, Preferences) are part of it."
+	@echo "NimBLE-Arduino $(NIMBLE_VER) installed (the probe's Bluetooth strap support)."
 	@command -v python3 >/dev/null || echo "Note: 'make ota' and 'make ui' need python3."
 
 # The page, the icon and the manifest are compiled into the sketch; the board is the only host.

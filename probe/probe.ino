@@ -16,6 +16,7 @@
  *   pickup coil in: unassigned            excitation out: unassigned  (both set from the page)
  *   ADS1220 / ADS1256 on SPI: unassigned  (SCK / MISO / MOSI / CS / DRDY, also set from the page)
  *   MAX30102 on its own I2C: unassigned   (second peripheral, so it does not share the QMC's bus)
+ *   a Bluetooth heart-rate strap (Polar H10 or any standard one) needs no pins - see strap.cpp
  *
  * Files: sense.cpp (the DMA ADC, rings, stats, fold, FFT), edge.h/.cpp (pulse recovery), pickup.h
  * (Faraday scaling, leaky integrator, lock-in), pcfg.h (settings), filt.h / fft.h / sclock.h (DSP),
@@ -36,6 +37,7 @@
 #include "pickup.h"
 #include "adsdrv.h"
 #include "maxdrv.h"
+#include "strap.h"
 #include "ppg.h"
 #include "pcfg.h"
 #include "link.h"
@@ -97,6 +99,10 @@ static void applyHardware() {
   m.autoLed = cfg.max.autoLed;
   m.ledMa = cfg.max.ledMa;
   maxBegin(m);
+  StrapCfg st;
+  st.on = cfg.strap.on;
+  snprintf(st.name, sizeof st.name, "%s", cfg.strap.name);
+  strapBegin(st);
   qcfg.on = cfg.qmc.on;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
@@ -110,7 +116,7 @@ static void applyHardware() {
 // and a flash write inside the sampler's stride is what made the controller trip its own probe
 // watchdog mid-treatment.
 static void cfgSaveNow() {
-  char doc[512];
+  char doc[1024];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   if (n > 0 && n < (int)sizeof doc) prefs.putBytes("cfg", doc, (size_t)n);
   cfgDirty = false;
@@ -224,6 +230,8 @@ static void handleState() {
   adsCopy(a);
   MaxSnap x;
   maxCopy(x);
+  StrapSnap st;
+  strapCopy(st);
   // The front end the page draws is computed here, from the same code the tests cover, rather than
   // mirrored in JavaScript - one implementation, so the drawing and the firmware cannot disagree.
   const mg::BioPreset bp = mg::bioPreset(cfg.ads.kind);
@@ -231,7 +239,7 @@ static void handleState() {
   float vcmLo = 0, vcmHi = 0;
   const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
                                       bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
-  char buf[3200];
+  char buf[4096];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -257,7 +265,13 @@ static void handleState() {
     "\"oxRed\":%lu,\"oxIr\":%lu,\"oxRedDc\":%.0f,\"oxIrDc\":%.0f,\"oxIrPp\":%.0f,"
     "\"oxPi\":%.3f,\"oxR\":%.3f,\"oxSpo2\":%.1f,\"oxWhy\":%u,\"oxWhyT\":\"%s\","
     "\"oxBpm\":%.1f,\"oxBeatOk\":%d,\"oxBeats\":%lu,\"oxRr\":%.0f,"
-    "\"oxSdnn\":%.1f,\"oxRmssd\":%.1f,\"oxPnn\":%.3f,\"oxDie\":%.1f}",
+    "\"oxSdnn\":%.1f,\"oxRmssd\":%.1f,\"oxPnn\":%.3f,\"oxDie\":%.1f,"
+    "\"stOn\":%d,\"stScan\":%d,\"stConn\":%d,\"stPeer\":\"%s\",\"stRssi\":%d,\"stBat\":%u,"
+    "\"stBpm\":%u,\"stCk\":%d,\"stContact\":%d,\"stBeats\":%lu,\"stDrop\":%lu,\"stN\":%d,"
+    "\"stRr\":%.0f,\"stMeanRr\":%.0f,\"stSdnn\":%.1f,\"stRmssd\":%.1f,\"stPnn\":%.3f,"
+    "\"stDfa1\":%.3f,\"stDfa2\":%.3f,\"stSpec\":%d,\"stVlf\":%.1f,\"stLf\":%.1f,\"stHf\":%.1f,"
+    "\"stTot\":%.1f,\"stLfhf\":%.2f,\"stLfNu\":%.3f,\"stHfNu\":%.3f,"
+    "\"stPkLf\":%.3f,\"stPkHf\":%.3f}",
     FW_VERSION, (unsigned long)(millis() / 1000), (unsigned long)cfgRev,
     (unsigned long)ESP.getFreeHeap(), radioSta ? "sta" : "ap", radioSta ? (int)WiFi.RSSI() : 0,
     s.b0, s.b1, s.db, s.db1, s.bMax0, s.bMax1, s.dbMax, s.dbMax1,
@@ -288,7 +302,13 @@ static void handleState() {
     (unsigned long)x.red, (unsigned long)x.ir, x.redDc, x.irDc, x.irPp,
     x.perfusionPct, x.r, x.spo2, (unsigned)x.why, mg::ppgWhy(x.why),
     x.bpm, x.beatOk ? 1 : 0, (unsigned long)x.beats, x.meanRrMs,
-    x.sdnnMs, x.rmssdMs, x.pnn50, isnan(x.dieC) ? 0.0 : x.dieC);
+    x.sdnnMs, x.rmssdMs, x.pnn50, isnan(x.dieC) ? 0.0 : x.dieC,
+    st.on ? 1 : 0, st.scanning ? 1 : 0, st.connected ? 1 : 0, st.peer, st.rssi,
+    (unsigned)st.battery, (unsigned)st.bpm, st.contactKnown ? 1 : 0, st.contact ? 1 : 0,
+    (unsigned long)st.beats, (unsigned long)st.dropped, st.rrCount,
+    st.lastRrMs, st.meanRrMs, st.sdnnMs, st.rmssdMs, st.pnn50,
+    st.dfa1, st.dfa2, st.specOk ? 1 : 0, st.vlf, st.lf, st.hf,
+    st.total, st.lfhf, st.lfNu, st.hfNu, st.peakLfHz, st.peakHfHz);
   sendJson(200, buf);
 }
 
@@ -351,7 +371,7 @@ static void handleFold() {
 }
 
 static void handleConfigGet() {
-  char doc[512];
+  char doc[1024];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   sendJson(200, (n > 0 && n < (int)sizeof doc) ? doc : "{}");
 }
@@ -407,6 +427,20 @@ static void handleOx() {
   sendJson(200, out);
 }
 
+// The tachogram: the interval series itself. It is the one view where a missed beat is obvious to
+// a human eye, which matters because a missed beat is what wrecks every statistic computed below.
+static void handleRr() {
+  static float buf[300];
+  const int n = strapRr(buf, 300);
+  const size_t cap = 80 + (size_t)n * 7;
+  char* out = bigBuf(cap);
+  if (!out) { sendJson(500, "{\"ok\":false}"); return; }
+  int p = snprintf(out, cap, "{\"n\":%d,\"a\":[", n);
+  for (int i = 0; i < n; i++) p += snprintf(out + p, cap - p, "%s%.0f", i ? "," : "", buf[i]);
+  snprintf(out + p, cap - p, "]}");
+  sendJson(200, out);
+}
+
 static void handleCmd() {
   const String c = server.arg("c");
   if (c == "zero") senseZero(server.arg("ch").toInt());
@@ -439,6 +473,7 @@ static void handleCmd() {
   else if (c == "pkclear") senseClearStats(SENSE_CLR_PICK);
   else if (c == "adclear") adsClearStats();
   else if (c == "oxclear") maxClearStats();
+  else if (c == "stclear") strapClear();
   else if (c == "adkind") {
     // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
     // all move together, which is the entire point of a preset.
@@ -502,6 +537,7 @@ void setup() {
   server.on("/api/fold", HTTP_GET, handleFold);
   server.on("/api/bio", HTTP_GET, handleBio);
   server.on("/api/ox", HTTP_GET, handleOx);
+  server.on("/api/rr", HTTP_GET, handleRr);
   server.on("/api/cmd", HTTP_POST, handleCmd);
   server.onNotFound([]() {
     if (radioSta) { server.send(404, "text/plain", "not found"); return; }

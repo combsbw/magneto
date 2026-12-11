@@ -428,6 +428,17 @@ details.fold>div{padding-bottom:11px}
     <div class="note small mt8" id="oxNote"></div>
   </div>
 
+  <div class="card hide" id="stCard">
+    <h2>Heart-rate strap <span class="sp"></span><span class="small mut mono" id="stSrc"></span></h2>
+    <div class="tiles" id="stTiles"></div>
+    <div class="note warn hide mt8" id="stWarn"></div>
+    <div class="ch h160 mt8"><canvas id="chRr"></canvas><div class="cap" id="rrCap"></div></div>
+    <h2 class="mt12">Variability</h2>
+    <div class="tiles" id="hrvTiles"></div>
+    <div class="chips mt8"><button class="chip" id="stClr">Clear the interval series</button></div>
+    <div class="note small mt8" id="stNote"></div>
+  </div>
+
   <div class="card">
     <h2>Pulse <span class="sp"></span><span class="small mut mono" id="edgeSrc"></span></h2>
     <div class="tiles" id="pulseTiles"></div>
@@ -510,6 +521,14 @@ details.fold>div{padding-bottom:11px}
       rate, because one sample is two conversions - red and infrared. Asking for a rate the pulse
       width cannot carry makes the part quietly program a slower one, so the page asks for the
       fastest that fits instead and reports what it got.</div>
+  </div>
+
+  <div class="card">
+    <h2>Heart-rate strap</h2>
+    <div class="fields" id="stFields"></div>
+    <div class="note small mt8">Any device implementing the standard Heart Rate service works; the
+      name is a substring, for when more than one is in the room. Bluetooth stays switched off
+      until this is enabled - it costs RAM the measurement side would rather have.</div>
   </div>
 
   <div class="card">
@@ -677,7 +696,7 @@ const apiQuiet=(p,o)=>api(p,o).catch(()=>null);
 
 let ST=null,fails=0;
 const SCOPE={ch:load('mgp-ch',0),us:load('mgp-us',1000000),trig:true,wave:null,fold:null,spec:null,
-  bio:null,ox:null};
+  bio:null,ox:null,rr:null};
 function connPaint(){
   const p=$('#connPill');
   p.classList.toggle('ok',!!ST);
@@ -757,6 +776,11 @@ function buildSettings(){
     '<div class="u">mA, starting value</div></div>'+
     '<div><label>Hold the baseline</label><select class="txt" data-max="auto"><option value="1">automatic</option>'+
     '<option value="0">fixed current</option></select></div>';
+  $('#stFields').innerHTML=
+    '<div><label>Bluetooth strap</label><select class="txt" data-st="on"><option value="0">off</option>'+
+    '<option value="1">on</option></select></div>'+
+    '<div><label>Match this name</label><input class="txt" type="text" maxlength="23" data-st="name">'+
+    '<div class="u">substring, blank = the first one found</div></div>';
   $('#qmcFields').innerHTML=
     '<div><label>Fitted</label><select class="txt" data-qmc="on"><option value="1">yes</option>'+
     '<option value="0">no</option></select></div>'+
@@ -800,6 +824,12 @@ function buildSettings(){
     const el=e.target.closest('input[data-max]');if(!el)return;
     const v=Number(el.value);if(!Number.isFinite(v))return;
     CFG.max[el.dataset.max]=v;cfgTouch();});
+  $('#stFields').addEventListener('change',e=>{
+    const el=e.target.closest('select[data-st]');if(!el)return;
+    CFG.strap.on=el.value==='1';cfgTouch();});
+  $('#stFields').addEventListener('input',e=>{
+    const el=e.target.closest('input[data-st]');if(!el)return;
+    CFG.strap.name=el.value;cfgTouch();});
   $('#qmcFields').addEventListener('change',e=>{
     const el=e.target.closest('[data-qmc]');if(!el)return;
     CFG.qmc[el.dataset.qmc]=el.dataset.qmc==='on'?(el.value==='1'):Number(el.value);
@@ -824,6 +854,9 @@ function fillSettings(){
     if(el===document.activeElement)return;
     const k=el.dataset.max,v=CFG.max[k];
     el.value=(k==='on'||k==='auto')?(v?'1':'0'):String(v);});
+  $$('[data-st]').forEach(el=>{
+    if(el===document.activeElement)return;
+    el.value=el.dataset.st==='on'?(CFG.strap.on?'1':'0'):(CFG.strap.name||'');});
   $$('[data-qmc]').forEach(el=>{
     if(el===document.activeElement)return;
     const k=el.dataset.qmc;
@@ -1090,6 +1123,82 @@ function oxDraw(){
   $('#oxCap').textContent='infrared pulse, band-passed · '+fmt(r.fs,0)+' /s';
 }
 
+/* An HRV number with no scale beside it is a number nobody can act on, so each one carries what
+   it measures rather than a normal range - the ranges are strongly personal and the honest thing
+   is to say what moves them. */
+function renderStrap(){
+  const s=ST,card=$('#stCard');
+  if(!s){card.classList.add('hide');return;}
+  card.classList.toggle('hide',!s.stOn);
+  if(!s.stOn)return;
+  const conn=!!s.stConn;
+  $('#stSrc').textContent=conn?(s.stPeer||'connected'):(s.stScan?'scanning':'off the air');
+  $('#stSrc').style.color=conn?'':'var(--mut)';
+  const t=[
+    tileHtml('Heart rate',conn&&s.stBpm?String(s.stBpm):'—','bpm',
+      s.stRr>0?(fmt(s.stRr,0)+' ms last interval'):'from the strap\'s own ECG'),
+    tileHtml('Intervals',String(s.stN||0),'kept',
+      s.stDrop?(s.stDrop+' dropped as artefacts'):'none rejected'),
+    tileHtml('Signal',conn?String(s.stRssi):'—','dBm',
+      s.stBat?(s.stBat+'% battery'):'')];
+  if(s.stCk)t.push(tileHtml('Electrode contact',s.stContact?'yes':'no','',
+    s.stContact?'the strap says it is on':'wet the electrodes'));
+  $('#stTiles').innerHTML=t.join('');
+
+  const h=[];
+  if(s.stN>=5){
+    h.push(tileHtml('RMSSD',fmt(s.stRmssd,1),'ms','beat to beat, vagal'));
+    h.push(tileHtml('SDNN',fmt(s.stSdnn,1),'ms','everything, slow drifts too'));
+    h.push(tileHtml('pNN50',fmt(s.stPnn*100,0),'%','> 50 ms apart'));
+    h.push(tileHtml('Mean interval',fmt(s.stMeanRr,0),'ms',fmt(60000/(s.stMeanRr||1),0)+' bpm'));
+  }
+  if(s.stDfa1>0)h.push(tileHtml('DFA &alpha;1',fmt(s.stDfa1,2),'',
+    s.stDfa1<0.75?'toward uncorrelated':(s.stDfa1>1.25?'toward a random walk':'near 1/f')));
+  if(s.stDfa2>0)h.push(tileHtml('DFA &alpha;2',fmt(s.stDfa2,2),'','longer boxes'));
+  if(s.stSpec){
+    // Normalised units are a partition, so they are shown as one: rounding both independently
+    // prints pairs like "61 / 40", which reads as an arithmetic mistake even though it is not.
+    const lfNu=Math.round(s.stLfNu*100);
+    h.push(tileHtml('LF / HF',fmt(s.stLfhf,2),'',lfNu+' / '+(100-lfNu)+' n.u.'));
+    h.push(tileHtml('HF peak',fmt(s.stPkHf,3),'Hz',fmt(s.stPkHf*60,0)+' breaths/min'));
+    h.push(tileHtml('LF peak',fmt(s.stPkLf,3),'Hz',fmt(1/(s.stPkLf||1),0)+' s cycle'));
+    h.push(tileHtml('Total power',fmt(s.stTot,0),'ms&sup2;','relative, not absolute'));
+  }
+  if(!h.length)h.push(tileHtml('Variability','—','','collecting intervals'));
+  $('#hrvTiles').innerHTML=h.join('');
+
+  const w=$('#stWarn');
+  let warn='';
+  if(!conn&&s.stScan)warn='<b>Looking for a strap.</b> Wet the electrodes and put it on - most '+
+    'straps do not advertise at all until they detect skin contact.';
+  else if(conn&&s.stCk&&!s.stContact)warn='<b>The strap says it has no skin contact.</b> Intervals '+
+    'arriving now are the strap guessing; wet the electrode band.';
+  else if(s.stDrop>0&&s.stN>0&&s.stDrop/(s.stDrop+s.stN)>0.05)
+    warn='<b>More than a twentieth of the beats were rejected.</b> One missed beat roughly doubles '+
+    'RMSSD, so these numbers are built on what survived cleaning - and that is not many.';
+  w.innerHTML=warn;
+  w.classList.toggle('hide',!warn);
+
+  $('#stNote').innerHTML='RMSSD and pNN50 are built on the difference between SUCCESSIVE intervals, '+
+    'so the slow drifts cancel and what is left is beat-to-beat - vagal. SDNN keeps everything, '+
+    'drifts included. The spectrum separates the mechanisms by rate: breathing shows up in HF '+
+    '(0.15-0.4 Hz), baroreflex in LF (0.04-0.15 Hz) - and because the samples <i>are</i> the beats, '+
+    'the series is unevenly sampled, so this uses a Lomb-Scargle periodogram rather than '+
+    'interpolating onto a grid and pretending. DFA &alpha;1 asks a different question entirely: '+
+    'not how much the intervals vary but whether the variation has structure - 0.5 is uncorrelated, '+
+    '1.0 is 1/f, 1.5 is a random walk.';
+}
+
+function rrDraw(){
+  const r=SCOPE.rr;
+  const cv=$('#chRr');
+  if(!r||!r.n){drawChart(cv,{n:2,series:[{ys:[0,0],color:cssVar('--line2')}],noSmooth:true});
+    $('#rrCap').textContent='no intervals yet';return;}
+  drawChart(cv,{n:r.n,series:[{ys:r.a,color:cssVar('--acc'),width:1.6,dots:r.n<60}],
+    x0:1,x1:r.n,xu:''});
+  $('#rrCap').textContent='interval, ms · '+r.n+' beats · a doubled point is a missed beat';
+}
+
 function renderPick(){
   const s=ST,card=$('#pickCard');
   if(!s){card.classList.add('hide');return;}
@@ -1241,6 +1350,7 @@ $('#qClrMax').onclick=()=>cmd('qclearmax');
 $('#pickClr').onclick=()=>cmd('pkclear');
 $('#bioClr').onclick=()=>cmd('adclear');
 $('#oxClr').onclick=()=>cmd('oxclear');
+$('#stClr').onclick=()=>cmd('stclear');
 $('#bioKind').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
   $$('#bioKind button').forEach(x=>x.classList.toggle('on',x===b));
   if(CFG){CFG.ads.kind=Number(b.dataset.k);CFG.ads.gain=0;CFG.ads.sps=0;}
@@ -1275,7 +1385,7 @@ async function tick(){
   const j=await apiQuiet('/api/state',{timeout:2500});
   if(j&&j.app==='magneto-probe'){ST=j;fails=0;}
   else if(++fails>3)ST=null;
-  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();
+  connPaint();renderLive();renderQmc();renderPick();renderBio();renderOx();renderStrap();
   // The front end's own trace, only while its card is on screen.
   if(ST&&ST.adChip&&TAB==='live'){
     const r=await apiQuiet('/api/bio');
@@ -1286,6 +1396,11 @@ async function tick(){
     const r=await apiQuiet('/api/ox');
     if(r&&r.n)SCOPE.ox=r;
     oxDraw();
+  }
+  if(ST&&ST.stOn&&TAB==='live'){
+    const r=await apiQuiet('/api/rr');
+    if(r)SCOPE.rr=r;
+    rrDraw();
   }
   if(ST){
     const act=cfgPullAction({rev:ST.rev,up:ST.up,have:cfgRev,lastUp,dirty:cfgDirty,pushing:cfgPushing>0});
@@ -1306,7 +1421,7 @@ async function tick(){
 }
 addEventListener('resize',debounce(()=>{
   if(TAB==='scope'){scopeDraw();foldDraw();specDraw();}
-  if(TAB==='live'){bioDraw();oxDraw();}},200));
+  if(TAB==='live'){bioDraw();oxDraw();rrDraw();}},200));
 document.addEventListener('contextmenu',e=>{if(!e.target.closest('input,textarea'))e.preventDefault();});
 $$('#scopeSrc button').forEach(x=>x.classList.toggle('on',Number(x.dataset.ch)===SCOPE.ch));
 $$('#scopeSpan .chip').forEach(x=>x.classList.toggle('on',Number(x.dataset.us)===SCOPE.us));

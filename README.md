@@ -296,6 +296,51 @@ Three things the driver does because otherwise the sensor looks broken when it i
 Heart rate and HRV come from `probe/beat.h` fed with the band-passed infrared - the same detector
 the ECG front end uses, so the two instruments cannot disagree about what an interval is.
 
+### Heart-rate strap, and HRV
+
+`probe/strap.cpp` connects to a Polar H10 - or anything implementing the standard Bluetooth Heart
+Rate service - over **NimBLE** rather than the core's Bluedroid stack: this board is already
+running Wi-Fi, a soft AP, ESP-NOW, a continuous DMA ADC and two sensor tasks, and Bluedroid wants
+roughly 100 kB more RAM for the same job. `make deps` installs it, pinned, because NimBLE 2.x
+changed its API. Bluetooth stays switched off until a strap is actually configured.
+
+Why a strap at all, when the board already finds beats two other ways: for HRV **the measurement
+is the interval timing**. A chest strap detects the ECG at the chest with its own detector and
+reports R-to-R at 1/1024 s resolution. An optical pulse at the finger is delayed by a travel time
+that itself varies; this board's own ECG front end resolves beats to one sample of its data rate.
+When the quantity of interest is tens of milliseconds, that ordering matters.
+
+`probe/hrm.h` parses the characteristic. The payload is **variable length** - heart rate is 8 or
+16 bits depending on a flag, two optional fields may or may not be there, and several intervals
+arrive in one notification because the strap sends on its own schedule rather than once per beat.
+A parser with fixed offsets works until the day the strap turns on energy-expended reporting, and
+then reads the energy as an interval and gets a plausible wrong answer. There is a test for that
+exact packet. The intervals are in units of **1/1024 s, not milliseconds** - treating the raw value
+as milliseconds is a 2.3% error in every interval, larger than most of the variability being
+measured.
+
+`probe/hrv.h` is the analysis, and it takes a plain array of intervals so it does not care which
+instrument produced them:
+
+- **Artefact rejection runs first, always.** One missed beat doubles an interval and one extra beat
+  halves it, and RMSSD - built on successive differences - roughly doubles from a single bad beat.
+  Bad intervals are *dropped*, not interpolated: an interpolated interval is a number nobody
+  measured and RMSSD would treat it as real. The page shows how many went, because a series that
+  lost a tenth of its beats is not a measurement either.
+- **Time domain**: SDNN keeps everything including slow drifts; RMSSD and pNN50 cancel the slow
+  part and leave the beat-to-beat (vagal) component.
+- **Frequency domain by Lomb-Scargle**, not by interpolation. The series is unevenly sampled by
+  construction - the samples *are* the beats - and resampling onto a uniform grid invents data at
+  exactly the place where the measurement is the timing. A periodogram's absolute scale is not
+  meaningful, so what the page leads with is the LF/HF ratio and the normalised units, which are
+  scale-free. The HF peak is reported in breaths per minute, since that is what it is.
+- **DFA α1 and α2**: not how much the intervals vary but whether the variation has long-range
+  structure. α ≈ 0.5 is uncorrelated, ≈ 1.0 is 1/f, ≈ 1.5 is a random walk. The tests drive it with
+  synthetic white noise and a synthetic random walk and check it lands on 0.5 and 1.5.
+
+The Live tab plots the **tachogram** - the interval series itself - because a missed beat is
+obvious to a human eye there and invisible in any summary number.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's

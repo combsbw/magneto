@@ -18,6 +18,8 @@
 #include "../probe/beat.h"
 #include "../probe/max3010x.h"
 #include "../probe/ppg.h"
+#include "../probe/hrm.h"
+#include "../probe/hrv.h"
 #include <cmath>
 #include <initializer_list>
 
@@ -740,6 +742,150 @@ static void testPpg() {
   CHECK(near(pb.bpm(), 64.0, 3.0));
 }
 
+static void testHrm() {
+  mg::HrmPacket h;
+
+  // The simplest real packet: flags 0x00, uint8 heart rate, nothing else.
+  const uint8_t simple[2] = {0x00, 72};
+  CHECK(mg::hrmParse(simple, 2, h));
+  CHECK(h.ok && h.bpm == 72 && h.rrN == 0);
+  CHECK(!h.contactKnown && !h.energyPresent);
+
+  // What a Polar strap actually sends: contact detected, RR intervals present.
+  // flags 0x16 = uint8 HR, contact supported and detected, RR present.
+  const uint8_t polar[6] = {0x16, 61, 0x20, 0x04, 0x30, 0x04};   // 1056 and 1072 in 1/1024 s
+  CHECK(mg::hrmParse(polar, 6, h));
+  CHECK(h.bpm == 61);
+  CHECK(h.contact == mg::HRM_CONTACT_OK && h.contactKnown);
+  CHECK(h.rrN == 2);
+  // 1/1024 s, NOT milliseconds: 1056 ticks is 1031.25 ms. Treating the raw value as ms is a 2.3%
+  // error in every interval, which is larger than most of the variability being measured.
+  CHECK(near(h.rrMs[0], 1056.0 * 1000.0 / 1024.0, 0.01));
+  CHECK(near(h.rrMs[0], 1031.25, 0.01));
+  CHECK(near(h.rrMs[1], 1046.875, 0.01));
+
+  // uint16 heart rate (flag bit 0), which a strap uses above 255 bpm or just because.
+  const uint8_t wide[5] = {0x11, 0x48, 0x00, 0x00, 0x04};        // 72 bpm, one RR of 1024 = 1000 ms
+  CHECK(mg::hrmParse(wide, 5, h));
+  CHECK(h.bpm == 72 && h.rrN == 1);
+  CHECK(near(h.rrMs[0], 1000.0, 0.01));
+
+  // Energy expended sits BETWEEN the heart rate and the intervals, so a parser with fixed offsets
+  // reads the energy as an RR interval and gets a plausible, wrong answer.
+  // 0x1A = uint8 HR, contact field present, energy present, RR present.
+  const uint8_t energy[6] = {0x1A, 65, 0xE8, 0x03, 0x00, 0x04};
+  CHECK(mg::hrmParse(energy, 6, h));
+  CHECK(h.bpm == 65);
+  CHECK(h.energyPresent && h.energyKj == 1000);
+  CHECK(h.rrN == 1 && near(h.rrMs[0], 1000.0, 0.01));
+
+  // Several intervals in one notification: a strap sends what happened since the last one, not one
+  // beat per packet.
+  const uint8_t many[10] = {0x10, 60, 0x00, 0x04, 0x10, 0x04, 0x20, 0x04, 0x30, 0x04};
+  CHECK(mg::hrmParse(many, 10, h));
+  CHECK(h.rrN == 4);
+
+  // Malformed payloads are refused rather than read as zeros.
+  CHECK(!mg::hrmParse(simple, 1, h));
+  const uint8_t truncEnergy[3] = {0x08, 70, 0x10};        // energy flagged, only one byte of it
+  CHECK(!mg::hrmParse(truncEnergy, 3, h));
+  const uint8_t oddRr[5] = {0x10, 70, 0x00, 0x04, 0x11};  // a trailing half-interval
+  CHECK(!mg::hrmParse(oddRr, 5, h));
+  CHECK(!mg::hrmParse(nullptr, 4, h));
+
+  CHECK(mg::BLE_UUID_HRS == 0x180D && mg::BLE_UUID_HRM == 0x2A37);
+}
+
+static void testHrv() {
+  // ---- the ring ----
+  mg::RrSeries rs;
+  for (int i = 0; i < 10; i++) rs.push(800.f + i);
+  CHECK(rs.n == 10 && rs.at(0) == 800.f && rs.at(9) == 809.f);
+  rs.push(-5.f);                                   // a nonsense interval is not an interval
+  CHECK(rs.n == 10);
+  for (int i = 0; i < mg::HRV_RR_MAX + 5; i++) rs.push(900.f + i);
+  CHECK(rs.n == mg::HRV_RR_MAX);
+  CHECK(rs.at(mg::HRV_RR_MAX - 1) == 900.f + mg::HRV_RR_MAX + 4);
+  float buf[64];
+  CHECK(rs.copy(buf, 64) == 64);
+  CHECK(buf[63] == rs.at(mg::HRV_RR_MAX - 1));
+
+  // ---- time domain, against hand arithmetic ----
+  const float five[5] = {800.f, 900.f, 800.f, 900.f, 800.f};
+  CHECK(near(mg::hrvMean(five, 5), 840.0, 1e-3));
+  CHECK(near(mg::hrvSdnn(five, 5), 54.7723, 1e-3));
+  CHECK(near(mg::hrvRmssd(five, 5), 100.0, 1e-3));
+  CHECK(near(mg::hrvPnn50(five, 5), 1.0, 1e-4));
+  CHECK(near(mg::hrvBpm(five, 5), 60000.0 / 840.0, 1e-3));
+  CHECK(mg::hrvSdnn(five, 1) == 0.f && mg::hrvRmssd(five, 2) == 0.f);
+
+  // ---- artefact rejection ----
+  // One missed beat doubles an interval. RMSSD is built on successive differences, so a single bad
+  // interval roughly doubles it - which is why the cleaner runs first.
+  float dirty[40], clean[40];
+  for (int i = 0; i < 40; i++) dirty[i] = 1000.f + ((i & 1) ? 10.f : -10.f);
+  const float rmssdGood = mg::hrvRmssd(dirty, 40);
+  dirty[20] = 2000.f;                              // a beat the strap missed
+  CHECK(mg::hrvRmssd(dirty, 40) > rmssdGood * 3.f);
+  int dropped = 0;
+  const int kept = mg::hrvClean(dirty, 40, clean, &dropped);
+  CHECK(dropped == 1 && kept == 39);
+  CHECK(near(mg::hrvRmssd(clean, kept), rmssdGood, rmssdGood * 0.5));
+  // ... and a clean series loses nothing
+  for (int i = 0; i < 40; i++) dirty[i] = 1000.f + ((i & 1) ? 10.f : -10.f);
+  CHECK(mg::hrvClean(dirty, 40, clean, &dropped) == 40 && dropped == 0);
+
+  // ---- DFA ----
+  // The exponent is the point: it separates uncorrelated beats from structured variation, and the
+  // three reference cases have known answers. White noise is 0.5, a random walk is 1.5.
+  static float white[400], walk[400];
+  uint32_t seed = 12345;
+  float w = 1000.f;
+  for (int i = 0; i < 400; i++) {
+    seed = seed * 1664525u + 1013904223u;
+    const float u = (float)((seed >> 8) & 0xFFFF) / 65535.f - 0.5f;
+    white[i] = 1000.f + 60.f * u;                  // uncorrelated
+    w += 12.f * u;
+    walk[i] = w;                                   // integrated: a random walk
+  }
+  const float aWhite = mg::hrvDfa(white, 400);
+  const float aWalk = mg::hrvDfa(walk, 400);
+  CHECK(aWhite > 0.35f && aWhite < 0.70f);
+  CHECK(aWalk > 1.25f && aWalk < 1.75f);
+  CHECK(aWalk > aWhite + 0.5f);                    // the measure actually discriminates
+  // A series too short for four boxes at the largest size gets no number, not a bad one.
+  CHECK(mg::hrvDfa(white, 20) == 0.f);
+  CHECK(mg::hrvDfa(white, 400, 16, 64) > 0.f);     // alpha2 needs more beats, and has them here
+
+  // ---- Lomb-Scargle ----
+  // A respiratory oscillation put into the intervals at 0.25 Hz has to come out in HF, and one at
+  // 0.1 Hz in LF. Interval times are cumulative, so this is genuinely unevenly sampled data.
+  static float hfSeries[300], lfSeries[300];
+  double th = 0, tl = 0;
+  for (int i = 0; i < 300; i++) {
+    hfSeries[i] = (float)(1000.0 + 40.0 * sin(2 * M_PI * 0.25 * th));
+    th += hfSeries[i] / 1000.0;
+    lfSeries[i] = (float)(1000.0 + 40.0 * sin(2 * M_PI * 0.10 * tl));
+    tl += lfSeries[i] / 1000.0;
+  }
+  const mg::HrvSpectrum sh = mg::hrvSpectrum(hfSeries, 300);
+  CHECK(sh.ok);
+  CHECK(sh.hf > sh.lf * 3.f);
+  CHECK(sh.lfhf < 0.5f && sh.hfNu > 0.7f);
+  CHECK(near(sh.peakHfHz, 0.25, 0.03));
+
+  const mg::HrvSpectrum sl = mg::hrvSpectrum(lfSeries, 300);
+  CHECK(sl.ok);
+  CHECK(sl.lf > sl.hf * 3.f);
+  CHECK(sl.lfhf > 2.f && sl.lfNu > 0.7f);
+  CHECK(near(sl.peakLfHz, 0.10, 0.02));
+
+  // Normalised units are a partition of LF and HF, by definition.
+  CHECK(near(sl.lfNu + sl.hfNu, 1.0, 1e-4));
+  // Too few beats, or too short a recording, gets no spectrum rather than a meaningless one.
+  CHECK(!mg::hrvSpectrum(hfSeries, 10).ok);
+}
+
 static void testProbeCfg() {
   mg::ProbeCfg c;
   bool pinsOk = true;
@@ -800,6 +946,17 @@ static void testProbeCfg() {
   bare_ch.push(1.0f);
   CHECK(bare_ch.out().dbdt == 0.f);
 
+  // A string where a number belongs is ignored, not coerced to zero - which would quietly
+  // unassign a pin. The strap's name is the one string the document carries.
+  const char* strs = "{\"pins\":{\"hallC\":1,\"hallP\":\"two\"},\"strap\":{\"on\":true,\"name\":\"H10\"}}";
+  CHECK(mg::pcfgFromJson(strs, strlen(strs), c, &pinsOk));
+  CHECK(c.pins.hallC == 1 && c.pins.hallP == 2);         // hallP kept its default, not 0
+  CHECK(c.strap.on && strcmp(c.strap.name, "H10") == 0);
+  // ... and an over-long name is truncated rather than overrunning the buffer
+  const char* longName = "{\"strap\":{\"name\":\"0123456789012345678901234567890123456789\"}}";
+  CHECK(mg::pcfgFromJson(longName, strlen(longName), c, &pinsOk));
+  CHECK(strlen(c.strap.name) == sizeof(c.strap.name) - 1);
+
   CHECK(!mg::pcfgFromJson("{nope", 5, c, &pinsOk));
 
   // The ADS pins are digital and may sit anywhere ordinary, but they still have to be unique.
@@ -840,7 +997,8 @@ static void testProbeCfg() {
   w.qmc = mg::QmcUi{false, 1, 2, 0};
   w.ads = mg::AdsUi{mg::ADS_1220, mg::BIO_EEG, 64.f, 330.f, 2.048f, true, true, 50, 1};
   w.max = mg::MaxUi{true, false, 400.f, 12.5f, 2, 3, 4};
-  char doc2[512];
+  w.strap = mg::StrapUi{true, "Polar H10 035AD23E"};
+  char doc2[1024];
   const int wrote = mg::pcfgToJson(doc2, sizeof doc2, w);
   CHECK(wrote > 0 && wrote < (int)sizeof doc2);
   mg::ProbeCfg r;
@@ -856,6 +1014,7 @@ static void testProbeCfg() {
   CHECK(r.ads.gain == 64.f && r.ads.sps == 330.f && r.ads.notchHz == 50 && r.ads.pair == 1);
   CHECK(near(r.ads.vref, 2.048, 1e-4));
   CHECK(r.max.on && !r.max.autoLed && r.max.sps == 400.f);
+  CHECK(r.strap.on && strcmp(r.strap.name, "Polar H10 035AD23E") == 0);
   CHECK(near(r.max.ledMa, 12.5, 0.01) && r.max.pw == 2 && r.max.range == 3 && r.max.avg == 4);
 }
 
@@ -1164,6 +1323,8 @@ int main() {
   testBeat();
   testMax3010x();
   testPpg();
+  testHrm();
+  testHrv();
   testConfig();
   testGh();
   if (failures) {

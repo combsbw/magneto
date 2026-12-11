@@ -72,12 +72,20 @@ struct MaxUi {
   uint8_t pw, range, avg;
 };
 
+// A Bluetooth heart-rate strap. No pins: it is a radio. The name is a substring to match when
+// more than one strap is in the room; empty takes the first heart-rate device that answers.
+struct StrapUi {
+  bool on;
+  char name[24];
+};
+
 struct ProbeCfg {
   ProbePins pins;
   PickupUi pk;
   QmcUi qmc;
   AdsUi ads;
   MaxUi max;
+  StrapUi strap;
 
   void setDefaults() {
     pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1, -1, -1};
@@ -85,6 +93,7 @@ struct ProbeCfg {
     qmc = QmcUi{true, 3, 3, 2};
     ads = AdsUi{ADS_NONE, BIO_ECG, 0.f, 0.f, 2.048f, true, true, 60, 0};
     max = MaxUi{false, true, 100.f, 6.4f, 3, 1, 2};
+    strap = StrapUi{false, ""};
   }
 
   // The DSP's view of the same numbers (pickup.h works in m^2 and in coil volts).
@@ -136,13 +145,15 @@ inline float pClampF(double v, float lo, float hi) {
 }
 
 inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const char* str) {
-  (void)str;
   PCfgCtx* x = (PCfgCtx*)ctx;
   ProbeCfg& c = *x->c;
-  if (type == 's') return;
   const int i = (int)num;
+  // Only the strap's name is a string. Everywhere else a string is ignored rather than coerced
+  // into a zero, which would silently unassign a pin.
+  const bool isStr = type == 's';
 
   if (!strncmp(path, "pins.", 5)) {
+    if (isStr) return;
     const char* k = path + 5;
     const int8_t v = (int8_t)(i < -1 ? -1 : (i > 48 ? -1 : i));
     if (!strcmp(k, "hallC")) c.pins.hallC = v;
@@ -163,6 +174,7 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     return;
   }
   if (!strncmp(path, "pickup.", 7)) {
+    if (isStr) return;
     const char* k = path + 7;
     // Turns and area are divisors in the Faraday scaling, so zero is allowed and means "unstated":
     // pickup.h answers 0 rather than dividing. Everything else is clamped to a usable span.
@@ -181,6 +193,7 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     return;
   }
   if (!strncmp(path, "ads.", 4)) {
+    if (isStr) return;
     const char* k = path + 4;
     if (!strcmp(k, "chip")) c.ads.chip = (uint8_t)(i == 1 ? ADS_1220 : (i == 2 ? ADS_1256 : ADS_NONE));
     else if (!strcmp(k, "kind")) c.ads.kind = (uint8_t)(i < 0 ? 0 : (i > BIO_EEG ? 0 : i));
@@ -196,6 +209,7 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     return;
   }
   if (!strncmp(path, "max.", 4)) {
+    if (isStr) return;
     const char* k = path + 4;
     if (!strcmp(k, "on")) c.max.on = num != 0;
     else if (!strcmp(k, "auto")) c.max.autoLed = num != 0;
@@ -207,7 +221,19 @@ inline void pcfgLeaf(void* ctx, const char* path, char type, double num, const c
     else if (!strcmp(k, "avg")) c.max.avg = (uint8_t)(i < 0 ? 0 : (i > 5 ? 5 : i));
     return;
   }
+  if (!strncmp(path, "strap.", 6)) {
+    const char* k = path + 6;
+    if (!strcmp(k, "on")) { if (!isStr) c.strap.on = num != 0; }
+    else if (!strcmp(k, "name") && isStr && str) {
+      size_t sn = strlen(str);
+      if (sn >= sizeof c.strap.name) sn = sizeof c.strap.name - 1;
+      memcpy(c.strap.name, str, sn);
+      c.strap.name[sn] = 0;
+    }
+    return;
+  }
   if (!strncmp(path, "qmc.", 4)) {
+    if (isStr) return;
     const char* k = path + 4;
     if (!strcmp(k, "on")) c.qmc.on = num != 0;
     else if (!strcmp(k, "mode")) c.qmc.mode = (uint8_t)(i == 1 ? 1 : 3);
@@ -263,6 +289,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     "\"ads\":{\"chip\":%u,\"kind\":%u,\"gain\":%.1f,\"sps\":%.0f,\"vref\":%.4f,"
     "\"intref\":%s,\"notch\":%s,\"nhz\":%u,\"pair\":%u},"
     "\"max\":{\"on\":%s,\"auto\":%s,\"sps\":%.0f,\"led\":%.2f,\"pw\":%u,\"range\":%u,\"avg\":%u},"
+    "\"strap\":{\"on\":%s,\"name\":\"%s\"},"
     "\"qmc\":{\"on\":%s,\"mode\":%u,\"odr\":%u,\"rng\":%u}}",
     c.pins.hallC, c.pins.hallP, c.pins.thC, c.pins.thF, c.pins.pickup, c.pins.exc,
     c.pins.sda, c.pins.scl, c.pins.aSck, c.pins.aMiso, c.pins.aMosi, c.pins.aCs, c.pins.aDrdy,
@@ -273,6 +300,7 @@ inline int pcfgToJson(char* buf, size_t cap, const ProbeCfg& c) {
     (unsigned)c.ads.notchHz, (unsigned)c.ads.pair,
     c.max.on ? "true" : "false", c.max.autoLed ? "true" : "false", c.max.sps, c.max.ledMa,
     (unsigned)c.max.pw, (unsigned)c.max.range, (unsigned)c.max.avg,
+    c.strap.on ? "true" : "false", c.strap.name,
     c.qmc.on ? "true" : "false", (unsigned)c.qmc.mode, (unsigned)c.qmc.odr, (unsigned)c.qmc.rng);
 }
 

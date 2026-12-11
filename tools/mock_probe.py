@@ -16,6 +16,7 @@ CFG = {
     "ads": {"chip": 1, "kind": 1, "gain": 0, "sps": 0, "vref": 2.048, "intref": True,
             "notch": True, "nhz": 60, "pair": 0},
     "max": {"on": True, "auto": True, "sps": 100, "led": 6.4, "pw": 3, "range": 1, "avg": 2},
+    "strap": {"on": True, "name": "Polar H10"},
     "qmc": {"on": True, "mode": 3, "odr": 3, "rng": 2},
 }
 REV = [3]
@@ -53,6 +54,12 @@ def state():
         "oxPi": 1.91, "oxR": 0.58, "oxSpo2": 95.5, "oxWhy": 0, "oxWhyT": "ok",
         "oxBpm": 66.2, "oxBeatOk": 1, "oxBeats": 174, "oxRr": 906,
         "oxSdnn": 38.4, "oxRmssd": 29.1, "oxPnn": 0.14, "oxDie": 31.4,
+        "stOn": 1, "stScan": 0, "stConn": 1, "stPeer": "Polar H10 035AD23E", "stRssi": -58,
+        "stBat": 84, "stBpm": 58, "stCk": 1, "stContact": 1, "stBeats": 412, "stDrop": 3,
+        "stN": 256, "stRr": 1031, "stMeanRr": 1034, "stSdnn": 61.2, "stRmssd": 44.8, "stPnn": 0.21,
+        "stDfa1": 1.08, "stDfa2": 0.86, "stSpec": 1, "stVlf": 410.0, "stLf": 980.0, "stHf": 640.0,
+        "stTot": 2030.0, "stLfhf": 1.53, "stLfNu": 0.605, "stHfNu": 0.395,
+        "stPkLf": 0.098, "stPkHf": 0.244,
         "feHp": 0.0339, "feDiff": 2947, "feCm": 58946, "vcmLo": 0.905, "vcmHi": 3.02, "vcmOk": 1,
     }
 
@@ -103,6 +110,15 @@ class H(BaseHTTPRequestHandler):
                 v += 80 * math.exp(-(((ph - 0.22) / 0.06) ** 2))
                 out.append(round(v, 2))
             return self._json({"fs": fs, "n": n, "a": out})
+        if u.path == "/api/rr":
+            n = 256
+            out = []
+            for i in range(n):
+                v = 1034 + 55 * math.sin(2 * math.pi * i / 10.5) + 18 * math.sin(2 * math.pi * i / 26)
+                if i == 150:
+                    v *= 2          # a missed beat, so the tachogram shows what one looks like
+                out.append(round(v))
+            return self._json({"n": n, "a": out})
         if u.path == "/api/ox":
             n = 300
             fs = 50.0
