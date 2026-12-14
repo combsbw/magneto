@@ -292,7 +292,11 @@ static int stateJson(char* buf, size_t cap) {
 }
 
 static void sendState() {
-  char buf[1500];
+  // Static, and with headroom. Web handlers run on the Arduino loop task, whose stack is 8 kB -
+  // small enough that a reply buffer belongs in .bss rather than on it. stateJson() already
+  // returns -1 on truncation and this answers 500, so outgrowing it fails loudly; the probe's
+  // equivalent had grown to 6 kB of stack locals and simply paniced the board instead.
+  static char buf[2048];
   lastApiMs = millis();
   if (stateJson(buf, sizeof buf) < 0) { sendJson(500, "{\"ok\":false}"); return; }
   sendJson(200, buf);

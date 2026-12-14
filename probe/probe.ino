@@ -127,7 +127,7 @@ static void applyHardware() {
 // and a flash write inside the sampler's stride is what made the controller trip its own probe
 // watchdog mid-treatment.
 static void cfgSaveNow() {
-  char doc[1792];
+  static char doc[1792];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   if (n > 0 && n < (int)sizeof doc) prefs.putBytes("cfg", doc, (size_t)n);
   cfgDirty = false;
@@ -296,7 +296,13 @@ static void handleState() {
   pttCopy(pt);
   // Five EEG channels, each with its own verdict: a headband half off still produces a perfectly
   // computable spectrum on the electrode that fell off, so the quality travels with the numbers.
-  char muCh[640];
+  // STATIC, not on the stack. The Arduino loop task - which is where every web handler runs - has
+  // an 8 kB stack, and this reply plus the snapshot structs above had grown past 7 kB of locals as
+  // each sensor was added. The result was a stack overflow on the first /api/state the page asked
+  // for: the board paniced, rebooted, and the UI never finished loading. These handlers are only
+  // ever entered from that one task, one at a time, so a static buffer is safe and is the right
+  // shape for a device whose whole stack is 8 kB.
+  static char muCh[640];
   {
     int p = 0;
     muCh[0] = 0;
@@ -317,7 +323,7 @@ static void handleState() {
   float vcmLo = 0, vcmHi = 0;
   const bool vcmOk = mg::adsVcmWindow(3.3f, 0.f, a.gain > 0.f ? a.gain : 1.f,
                                       bp.maxUv * 1e-6f, &vcmLo, &vcmHi);
-  char buf[6144];
+  static char buf[6144];
   snprintf(buf, sizeof buf,
     "{\"app\":\"magneto-probe\",\"ver\":\"%s\",\"up\":%lu,\"rev\":%lu,\"heap\":%lu,\"net\":\"%s\",\"rssi\":%d,"
     "\"b0\":%.2f,\"b1\":%.2f,\"db\":%.3f,\"db1\":%.3f,\"bm0\":%.2f,\"bm1\":%.2f,\"dbm\":%.3f,\"dbm1\":%.3f,"
@@ -465,7 +471,7 @@ static void handleFold() {
 }
 
 static void handleConfigGet() {
-  char doc[1792];
+  static char doc[1792];
   const int n = mg::pcfgToJson(doc, sizeof doc, cfg);
   sendJson(200, (n > 0 && n < (int)sizeof doc) ? doc : "{}");
 }
@@ -689,6 +695,16 @@ void loop() {
   ArduinoOTA.handle();
 
   const uint32_t ms = millis();
+  // How close the web handlers came to the edge. Every one of them runs on this task, whose stack
+  // is 8 kB, and the reply buffers that live there grew with each sensor added until one overflowed
+  // it and paniced the board - which presents as "the page will not load", with nothing on the
+  // serial port unless you happen to be watching. A warning is cheaper than finding that twice.
+  static uint32_t stackAt = 0;
+  if ((uint32_t)(ms - stackAt) >= 5000) {
+    stackAt = ms;
+    const UBaseType_t headroom = uxTaskGetStackHighWaterMark(nullptr);
+    if (headroom < 1024) Serial.printf("loop: only %u bytes of stack left\n", (unsigned)headroom);
+  }
   if (cfgDirty && (uint32_t)(ms - cfgDirtyAt) > 2000) cfgSaveNow();
   static uint32_t txAt = 0, idleAt = 0;
   if ((uint32_t)(ms - idleAt) >= 100) {        // let the edge detector notice the field stopping
