@@ -27,8 +27,17 @@ static TaskHandle_t sTask = nullptr;
 
 static mg::PpgChannel sRed, sIr;
 static mg::BeatDetect sBeat;
-static float sRing[RING_N];
+// On the heap, and only once an oximeter is configured - see the note in adsdrv.cpp.
+static float* sRing = nullptr;
 static volatile uint32_t sRingW = 0;
+
+static bool maxAlloc() {
+  if (sRing) return true;
+  sRing = (float*)heap_caps_malloc(RING_N * sizeof(float), MALLOC_CAP_SPIRAM);
+  if (!sRing) sRing = (float*)malloc(RING_N * sizeof(float));
+  if (sRing) memset(sRing, 0, RING_N * sizeof(float));
+  return sRing != nullptr;
+}
 
 static float sSps = 0.f;
 static uint8_t sPw = 3, sLed = 32;
@@ -131,8 +140,10 @@ static int drainFifo() {
     const bool beat = sBeat.push(sIr.ac());
     if (beat) sBeats++;
     pttOnPpg(sIr.ac(), nowUs - (int64_t)(n - 1 - i) * stepUs, beat);
-    sRing[sRingW % RING_N] = sIr.ac();
-    sRingW = sRingW + 1;
+    if (sRing) {
+      sRing[sRingW % RING_N] = sIr.ac();
+      sRingW = sRingW + 1;
+    }
     portENTER_CRITICAL(&sMux);
     sSnap.red = red;
     sSnap.ir = ir;
@@ -254,7 +265,10 @@ static void maxTask(void*) {
 bool maxBegin(const MaxCfg& cfg) {
   sPend = cfg;
   sDirty = true;
-  if (!sTask) xTaskCreatePinnedToCore(maxTask, "max3010x", 5120, nullptr, 3, &sTask, 1);
+  if (!sTask && cfg.on) {
+    maxAlloc();
+    xTaskCreatePinnedToCore(maxTask, "max3010x", 5120, nullptr, 3, &sTask, 1);
+  }
   return true;
 }
 
@@ -274,6 +288,7 @@ void maxHold(bool hold) { sHold = hold; }
 
 int maxWave(float* out, int maxN, float* fsOut) {
   if (fsOut) *fsOut = sSps;
+  if (!sRing) return 0;
   const uint32_t w = sRingW;
   int n = (int)(w < (uint32_t)RING_N ? w : (uint32_t)RING_N);
   if (n > maxN) n = maxN;

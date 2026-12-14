@@ -24,8 +24,20 @@ static TaskHandle_t sTask = nullptr;
 static volatile bool sHold = false;
 static volatile bool sClear = false;
 
-static float sRing[RING_N];
+// On the heap, and only once a converter is actually configured. As a static array this was 8 kB
+// of internal RAM held permanently for hardware that is usually not fitted - and on a board
+// running Wi-Fi, an AP, a web server and a continuous DMA ADC, that is the difference between the
+// server having buffers to answer with and not. PSRAM first when the board has it.
+static float* sRing = nullptr;
 static volatile uint32_t sRingW = 0;
+
+static bool adsAlloc() {
+  if (sRing) return true;
+  sRing = (float*)heap_caps_malloc(RING_N * sizeof(float), MALLOC_CAP_SPIRAM);
+  if (!sRing) sRing = (float*)malloc(RING_N * sizeof(float));
+  if (sRing) memset(sRing, 0, RING_N * sizeof(float));
+  return sRing != nullptr;
+}
 
 static mg::BandPass sBand;
 static mg::BandState sBandSt;
@@ -251,8 +263,10 @@ static void adsTask(void*) {
       if (mg::bandActive(sBand)) x = mg::bandStep(sBand, sBandSt, x);
       if (sCfg.notch) x = mg::biquadStep(sNotch, sNotchSt, x);
       uv = x;
-      sRing[sRingW % RING_N] = x;
-      sRingW = sRingW + 1;
+      if (sRing) {
+        sRing[sRingW % RING_N] = x;
+        sRingW = sRingW + 1;
+      }
       if (x > sPkHi) sPkHi = x;
       if (x < sPkLo) sPkLo = x;
       sSq += (double)x * (double)x;
@@ -294,7 +308,11 @@ static void adsTask(void*) {
 bool adsBegin(const AdsCfg& cfg) {
   sPend = cfg;
   sDirty = true;
-  if (!sTask) xTaskCreatePinnedToCore(adsTask, "ads", 6144, nullptr, 4, &sTask, 1);
+  // No converter, no task. A 6 kB stack is 6 kB whether or not anything is on the other end of it.
+  if (!sTask && cfg.chip != mg::ADS_NONE) {
+    adsAlloc();
+    xTaskCreatePinnedToCore(adsTask, "ads", 6144, nullptr, 4, &sTask, 1);
+  }
   return true;
 }
 
@@ -314,6 +332,7 @@ void adsHold(bool hold) { sHold = hold; }
 
 int adsWave(float* out, int maxN, float* fsOut) {
   if (fsOut) *fsOut = sSps;
+  if (!sRing) return 0;
   const uint32_t w = sRingW;
   int n = (int)(w < (uint32_t)RING_N ? w : (uint32_t)RING_N);
   if (n > maxN) n = maxN;

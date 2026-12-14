@@ -695,15 +695,22 @@ void loop() {
   ArduinoOTA.handle();
 
   const uint32_t ms = millis();
-  // How close the web handlers came to the edge. Every one of them runs on this task, whose stack
-  // is 8 kB, and the reply buffers that live there grew with each sensor added until one overflowed
-  // it and paniced the board - which presents as "the page will not load", with nothing on the
-  // serial port unless you happen to be watching. A warning is cheaper than finding that twice.
-  static uint32_t stackAt = 0;
-  if ((uint32_t)(ms - stackAt) >= 5000) {
-    stackAt = ms;
+  // The two ways this board runs out of room, both of which present as "the page will not load"
+  // and neither of which says anything on the serial port unless it is asked to.
+  //
+  // Stack: every web handler runs on this task, whose stack is 8 kB, and the reply buffers that
+  // used to live there grew with each sensor added until one overflowed it and paniced the board.
+  // Heap: with Wi-Fi, an AP, a web server, a continuous DMA ADC and a drawer of sensor drivers,
+  // the margin is not large, and a server that cannot allocate a connection buffer simply does
+  // not answer. Complaining once every five seconds is cheaper than finding either of these twice.
+  static uint32_t healthAt = 0;
+  if ((uint32_t)(ms - healthAt) >= 5000) {
+    healthAt = ms;
     const UBaseType_t headroom = uxTaskGetStackHighWaterMark(nullptr);
     if (headroom < 1024) Serial.printf("loop: only %u bytes of stack left\n", (unsigned)headroom);
+    const uint32_t heap = ESP.getFreeHeap();
+    if (heap < 24000) Serial.printf("heap: down to %lu bytes - the web server needs room to answer\n",
+                                    (unsigned long)heap);
   }
   if (cfgDirty && (uint32_t)(ms - cfgDirtyAt) > 2000) cfgSaveNow();
   static uint32_t txAt = 0, idleAt = 0;

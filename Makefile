@@ -24,7 +24,15 @@ CORE_VER   := 2.0.17
 # an external CH340/CP210x bridge, a hub, or a charge-grade cable it is where "serial noise or
 # corruption" comes from. "make flash-slow" is the same upload at 115200.
 UPLOAD_SPEED ?= 921600
-FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc,PartitionScheme=min_spiffs,UploadSpeed=$(UPLOAD_SPEED)
+# PSRAM: a XIAO ESP32-S3 (and most S3 modules with an R8 suffix) carries 8 MB of octal PSRAM, and
+# the firmware uses it when it is there - the probe's scope rings, FFT buffer and sensor ring
+# buffers all move out of internal RAM, which on a board also running Wi-Fi, an AP, a web server
+# and a continuous DMA ADC is the difference between a comfortable heap and a starved one. Set
+# PSRAM= (empty) for a module without it; the firmware falls back either way, just with shorter
+# history.
+PSRAM      ?= opi
+FQBN       ?= esp32:esp32:esp32s3:CDCOnBoot=cdc,PartitionScheme=min_spiffs$(if $(PSRAM),$(,)PSRAM=$(PSRAM)),UploadSpeed=$(UPLOAD_SPEED)
+, := ,
 ESP32_URL  := https://espressif.github.io/arduino-esp32/package_esp32_index.json
 
 CLI        ?= arduino-cli

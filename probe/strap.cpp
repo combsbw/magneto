@@ -201,7 +201,9 @@ static void strapTask(void*) {
 bool strapBegin(const StrapCfg& cfg) {
   sPend = cfg;
   sDirty = true;
-  if (!sTask) {
+  // No strap configured, no task and no Bluetooth host. The RrSeries alone is 2 kB and the stack
+  // another 6; neither is worth holding for a radio nobody asked to switch on.
+  if (!sTask && cfg.on) {
     bleRegister(&kSpec);
     bleStart();
     xTaskCreatePinnedToCore(strapTask, "strap", 6144, nullptr, 2, &sTask, 1);

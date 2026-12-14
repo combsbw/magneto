@@ -469,6 +469,36 @@ instead - three seconds of a once-a-second frame.
 reading a shorter struct as a longer one, which is the one kind of wire-format bug that produces
 plausible numbers instead of obvious nonsense. There is a test for exactly that.
 
+### Memory, and why the page would not load
+
+The probe runs Wi-Fi, a soft access point, a web server, ESP-NOW, a continuous DMA ADC and a
+drawer of sensor drivers on one chip with 320 kB of internal RAM. Two things had quietly eaten it,
+and both present identically - the page simply does not load, with nothing on the serial port:
+
+- **A stack overflow.** Every web handler runs on the Arduino loop task, whose stack is 8 kB, and
+  `handleState`'s reply buffer had grown from 1100 bytes to 6144 as each instrument was added -
+  about 7.8 kB of locals once the snapshot structs were counted. The first `/api/state` the page
+  asked for paniced the board. Reply buffers are `static` now; they are only ever touched from
+  that one task.
+- **No heap left.** Every driver created its task and its ring buffers at boot whether or not the
+  hardware was fitted - 31 kB of stacks and 29 kB of rings for sensors nobody had plugged in,
+  leaving 12 kB free. Tasks and buffers are now allocated on first enable, which brought it to
+  74 kB.
+
+Then **PSRAM**, which the Makefile had never enabled. A XIAO ESP32-S3 carries 8 MB of octal
+PSRAM, and the firmware already preferred it for the scope rings, the FFT buffer and the sensor
+rings - it had simply been falling back to internal RAM every time. `PSRAM=opi` is now the default
+(set `PSRAM=` for a module without it; the fallback still works, just with shorter history):
+
+| | free heap at boot | scope history | FFT |
+|---|---|---|---|
+| before | 12 kB | 3072 samples/channel | 2048 points |
+| lazy allocation | 74 kB | 3072 | 2048 |
+| with PSRAM | **159 kB** | **65536** | **4096** |
+
+The loop now checks its own stack high-water mark and the free heap every five seconds and
+complains below 1 kB and 24 kB respectively, so neither failure is silent again.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's

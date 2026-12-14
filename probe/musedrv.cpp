@@ -28,8 +28,11 @@ static volatile bool sConnected = false;
 static char sPeer[32] = {0};
 
 // Per EEG channel: a ring of the newest WIN samples, plus the counters quality is decided from.
+// The rings and the FFT scratch are 16 kB between them, allocated only once a headband is actually
+// configured. Held statically they were 16 kB of internal RAM permanently unavailable to the web
+// server on a board that usually has no headband attached.
 struct Chan {
-  float ring[WIN];
+  float* ring;
   volatile uint32_t w;
   uint32_t railed, total;
   uint16_t lastIdx;
@@ -37,7 +40,28 @@ struct Chan {
   uint32_t drops;
 };
 static Chan sCh[mg::MUSE_EEG_CH];
-static float sScratchA[WIN], sScratchB[WIN], sScratchC[WIN];
+static float* sScratchA = nullptr;
+static float* sScratchB = nullptr;
+static float* sScratchC = nullptr;
+
+// One block for all of it, PSRAM first. Either every buffer is there or none is, so the rest of
+// the file only has to check one pointer.
+static bool museAlloc() {
+  if (sScratchA) return true;
+  const size_t n = (size_t)WIN * (mg::MUSE_EEG_CH + 3);
+  float* blk = (float*)heap_caps_malloc(n * sizeof(float), MALLOC_CAP_SPIRAM);
+  if (!blk) blk = (float*)malloc(n * sizeof(float));
+  if (!blk) {
+    Serial.println("muse: not enough memory for the EEG buffers");
+    return false;
+  }
+  memset(blk, 0, n * sizeof(float));
+  for (int i = 0; i < mg::MUSE_EEG_CH; i++) sCh[i].ring = blk + (size_t)i * WIN;
+  sScratchA = blk + (size_t)mg::MUSE_EEG_CH * WIN;
+  sScratchB = sScratchA + WIN;
+  sScratchC = sScratchB + WIN;
+  return true;
+}
 static MuseChan sOut[mg::MUSE_EEG_CH];
 static int sGood = 0;
 static bool sHeadOk = false;
@@ -63,6 +87,7 @@ static void onEeg(int ch, const uint8_t* data, size_t len) {
   mg::MuseEegPacket p;
   if (!mg::museEegParse(data, (int)len, p)) return;
   Chan& c = sCh[ch];
+  if (!c.ring) return;
   c.drops += (uint32_t)mg::museGap(c.lastIdx, p.index, c.haveIdx);
   c.lastIdx = p.index;
   c.haveIdx = true;
@@ -193,6 +218,7 @@ static const BleClientSpec kSpec = {"muse", museWanted, museMatch, museAttach, m
 
 // ---- analysis -------------------------------------------------------------------------------------
 static void analyse() {
+  if (!sScratchA) return;
   sGood = 0;
   float relSum[mg::EEG_BANDS] = {0};
   float atSum = 0;
@@ -312,7 +338,9 @@ static void museTask(void*) {
 bool museBegin(const MuseCfg& cfg) {
   sPend = cfg;
   sDirty = true;
-  if (!sTask) {
+  // No headband configured, no task, no buffers, and no Bluetooth host brought up on its account.
+  if (!sTask && cfg.on) {
+    if (!museAlloc()) return false;
     bleRegister(&kSpec);
     bleStart();
     xTaskCreatePinnedToCore(museTask, "muse", 8192, nullptr, 2, &sTask, 1);
@@ -337,6 +365,7 @@ int museWave(int ch, float* out, int maxN, float* fsOut) {
   if (fsOut) *fsOut = mg::MUSE_EEG_HZ;
   if (ch < 0 || ch >= mg::MUSE_EEG_CH) return 0;
   const Chan& c = sCh[ch];
+  if (!c.ring) return 0;
   const uint32_t w = c.w;
   int n = (int)(w < (uint32_t)WIN ? w : (uint32_t)WIN);
   if (n > maxN) n = maxN;
