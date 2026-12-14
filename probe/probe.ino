@@ -114,7 +114,9 @@ static void applyHardware() {
   snprintf(mu.preset, sizeof mu.preset, "%s", cfg.muse.preset);
   museBegin(mu);
   pttSetPath(cfg.ptt.pathM, cfg.ptt.pepMs);
-  qcfg.on = cfg.qmc.on;
+  // An I2C bus with no pins assigned is not a bus. Starting Wire on -1 is a quiet way to get a
+  // driver that scans forever and a page that says "not answering" about nothing.
+  qcfg.on = cfg.qmc.on && cfg.pins.sda >= 0 && cfg.pins.scl >= 0;
   qcfg.sda = (int8_t)cfg.pins.sda;
   qcfg.scl = (int8_t)cfg.pins.scl;
   qcfg.mode = cfg.qmc.mode;
@@ -605,6 +607,13 @@ static void handleCmd() {
   else if (c == "stclear") strapClear();
   else if (c == "muclear") museClear();
   else if (c == "ptclear") pttClear();
+  else if (c == "defaults") {
+    // Back to a board that claims nothing: every pin unassigned, every device off. A board that
+    // has been rewired needs this more than it needs eight dropdowns set back one at a time.
+    cfg.setDefaults();
+    applyHardware();
+    cfgTouch();
+  }
   else if (c == "adkind") {
     // Picking a modality from the Live tab is a settings change: the band, the rate and the gain
     // all move together, which is the entire point of a preset.

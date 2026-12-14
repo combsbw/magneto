@@ -11,7 +11,8 @@ from urllib.parse import urlparse, parse_qs
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "probe", "ui")
 T0 = time.time()
 CFG = {
-    "pins": {"hallC": 1, "hallP": 2, "thC": 3, "thF": 4, "pickup": 7, "exc": 17, "sda": 5, "scl": 6},
+    "pins": {"hallC": 1, "hallP": 2, "thC": 3, "thF": 4, "pickup": 7, "exc": 17, "sda": 5, "scl": 6,
+              "mSda": 15, "mScl": 16, "aSck": 12, "aMiso": 13, "aMosi": 11, "aCs": 10, "aDrdy": 9},
     "pickup": {"turns": 50, "area": 314.16, "gain": 0.1, "corner": 1.0, "bias": 0.5, "exc": 1000.0, "tau": 0.02},
     "ads": {"chip": 1, "kind": 1, "gain": 0, "sps": 0, "vref": 2.048, "intref": True,
             "notch": True, "nhz": 60, "pair": 0},
@@ -204,6 +205,14 @@ class H(BaseHTTPRequestHandler):
             c = q.get("c", [""])[0]
             if c == "exc":
                 CFG["pickup"]["exc"] = float(q.get("hz", ["0"])[0])
+                REV[0] += 1
+            elif c == "defaults":
+                CFG["pins"] = {k: -1 for k in CFG["pins"]}
+                CFG["qmc"]["on"] = False
+                CFG["max"]["on"] = False
+                CFG["strap"]["on"] = False
+                CFG["muse"]["on"] = False
+                CFG["ads"]["chip"] = 0
                 REV[0] += 1
             elif c == "adkind":
                 CFG["ads"]["kind"] = int(q.get("k", ["1"])[0])

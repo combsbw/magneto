@@ -1197,11 +1197,13 @@ static void testProbeCfg() {
   CHECK(c.pins.exc == -1);
   CHECK(c.pk.exciteHz == 1000.f && c.pickup().exciteHz == 0.f);
 
-  // A pickup pin off ADC1 is not a pickup pin: the whole set is refused and the defaults come back.
+  // A pickup pin off ADC1 is not a pickup pin: the whole set is refused and the defaults come
+  // back - and the defaults assign nothing, so a board left in that state claims no hardware at
+  // all rather than sitting half-wired on whatever the firmware guessed.
   const char* offAdc = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":14}}";
   CHECK(mg::pcfgFromJson(offAdc, strlen(offAdc), c, &pinsOk));
   CHECK(!pinsOk);
-  CHECK(c.pins.hallC == 1 && c.pins.pickup == -1);
+  CHECK(c.pins.hallC == -1 && c.pins.pickup == -1);
 
   // Nor is one already spoken for.
   const char* dup = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4,\"pickup\":2}}";
@@ -1231,11 +1233,11 @@ static void testProbeCfg() {
   bare_ch.push(1.0f);
   CHECK(bare_ch.out().dbdt == 0.f);
 
-  // A string where a number belongs is ignored, not coerced to zero - which would quietly
-  // unassign a pin. The strap's name is the one string the document carries.
+  // A string where a number belongs is ignored, not coerced to zero - which would quietly assign
+  // GPIO 0. The strap's name is the one string the document carries.
   const char* strs = "{\"pins\":{\"hallC\":1,\"hallP\":\"two\"},\"strap\":{\"on\":true,\"name\":\"H10\"}}";
   CHECK(mg::pcfgFromJson(strs, strlen(strs), c, &pinsOk));
-  CHECK(c.pins.hallC == 1 && c.pins.hallP == 2);         // hallP kept its default, not 0
+  CHECK(c.pins.hallC == 1 && c.pins.hallP == -1);        // hallP kept its default, not 0
   CHECK(c.strap.on && strcmp(c.strap.name, "H10") == 0);
   // ... and an over-long name is truncated rather than overrunning the buffer
   const char* longName = "{\"strap\":{\"name\":\"0123456789012345678901234567890123456789\"}}";
@@ -1266,6 +1268,19 @@ static void testProbeCfg() {
   const char* old2 = "{\"pins\":{\"hallC\":1,\"hallP\":2,\"thC\":3,\"thF\":4}}";
   CHECK(mg::pcfgFromJson(old2, strlen(old2), c, &pinsOk));
   CHECK(pinsOk && c.pins.aSck == -1 && c.pins.aCs == -1);
+  // Fresh out of setDefaults, nothing is fitted and nothing is switched on. A default assignment
+  // is a claim about hardware the firmware cannot see.
+  {
+    mg::ProbeCfg d;
+    d.setDefaults();
+    int8_t all[15];
+    const int np = mg::pcfgPinList(d.pins, all);
+    for (int i = 0; i < np; i++) CHECK(all[i] == -1);
+    CHECK(!d.qmc.on && !d.max.on && !d.strap.on && !d.muse.on);
+    CHECK(d.ads.chip == mg::ADS_NONE);
+    CHECK(d.pk.exciteHz == 0.f);
+    CHECK(mg::pcfgPinsValid(d.pins));                    // ... and that is a valid board
+  }
   CHECK(c.ads.chip == mg::ADS_NONE);
   CHECK(c.pins.mSda == -1 && c.pins.mScl == -1 && !c.max.on);
 

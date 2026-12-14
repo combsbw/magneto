@@ -313,6 +313,16 @@ details.fold>div{padding-bottom:11px}
 .fields label{font-size:11.5px;color:var(--mut);display:block;margin-bottom:3px}
 .fields .num,.fields select.txt,.fields input.txt{width:100%}
 .fields .u{font-size:11px;color:var(--mut);margin-top:2px}
+.pingroup{font-size:11.5px;font-weight:600;color:var(--mut);text-transform:uppercase;
+  letter-spacing:.04em;margin:12px 0 6px}
+.pingroup:first-child{margin-top:0}
+/* one row per subsystem: name, what it needs, and the switch that turns it on */
+.devrow{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.devrow:last-child{border-bottom:0}
+.devrow .dn{font-weight:600;font-size:13.5px;min-width:132px}
+.devrow .ds{flex:1;font-size:11.5px;color:var(--mut);min-width:0}
+.devrow .ds b{color:var(--bad);font-weight:600}
+.devrow .ds i{color:var(--good);font-style:normal}
 /* one row per electrode: name, verdict, then the band split as a single stacked bar - five
    numbers in a column of figures is unreadable, five widths is not */
 .chrow{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}
@@ -546,13 +556,25 @@ details.fold>div{padding-bottom:11px}
 
 <div class="tabpanel" id="tab-set">
   <div class="card">
+    <h2>Devices <span class="sp"></span><span class="small mut mono" id="devCount"></span></h2>
+    <div id="devList"></div>
+    <div class="note small mt8">Everything starts off. A device switched on here still needs its
+      pins in Wiring below - except the Bluetooth ones, which need no pins at all and bring the
+      radio up only once one of them is switched on.</div>
+  </div>
+
+  <div class="card">
     <h2>Wiring <span class="sp"></span><span class="small mut mono" id="cfgState"></span></h2>
     <div class="note warn pinwarn" id="pinWarn">That pin set could not be wired - two roles on one
       GPIO, or an analog role off ADC1 - so the board kept the pins it had.</div>
-    <div class="fields" id="pinFields"></div>
-    <div class="note small mt8">Anything analog has to sit on GPIO 1-10: ADC2 belongs to Wi-Fi, and a
-      continuous scan on it stops the moment the radio wants the converter. The excitation output and
-      I2C can take any ordinary GPIO. Leave a role unassigned and it claims no pin at all.</div>
+    <div id="pinFields"></div>
+    <div class="chips mt8"><button class="chip" id="pinClear">Unassign everything</button></div>
+    <div class="note small mt8">Nothing is assigned until you assign it, and an unassigned role
+      claims no pin and starts no driver. Anything analog has to sit on GPIO 1-10 - ADC2 belongs to
+      Wi-Fi, and a continuous scan on it stops the moment the radio wants the converter. The
+      excitation output, both I²C buses and the SPI pins can take any ordinary GPIO, but the two
+      I²C buses need <b>different</b> pins: they are separate peripherals, not two addresses on one
+      bus.</div>
   </div>
 
   <div class="card">
@@ -620,6 +642,10 @@ details.fold>div{padding-bottom:11px}
   <div class="card">
     <h2>Device</h2>
     <div id="devBody"></div>
+    <div class="chips mt8"><button class="chip" id="cfgReset">Reset all settings</button></div>
+    <div class="note small mt8">Puts the board back to claiming nothing: every pin unassigned,
+      every device off. A board whose stored settings came from an older firmware - which did
+      assign pins by default - needs this once.</div>
   </div>
   <div class="card">
     <h2>Controller link</h2>
@@ -804,11 +830,23 @@ function pinOpts(list,v){
   return '<option value="-1"'+(v<0?' selected':'')+'>not fitted</option>'+
     list.map(p=>'<option value="'+p+'"'+(p===v?' selected':'')+'>GPIO '+p+'</option>').join('');
 }
-const PIN_ROLES=[
-  ['hallC','49E centre',PIN_ADC],['hallP','49E perimeter',PIN_ADC],
-  ['thC','NTC coil',PIN_ADC],['thF','NTC MOSFET',PIN_ADC],
-  ['pickup','Pickup coil in',PIN_ADC],['exc','Excitation out',PIN_ANY],
-  ['sda','I2C SDA',PIN_ANY],['scl','I2C SCL',PIN_ANY]];
+/* Every pin the board can claim, grouped by what it belongs to. Flat, fifteen dropdowns in a row
+   is a wall; grouped, it reads as "here is what each instrument needs". ADC1 only for anything
+   analog - ADC2 belongs to Wi-Fi - and any ordinary GPIO for the digital ones. */
+const PIN_GROUPS=[
+  ['Analog sensors — ADC1 only',[
+    ['hallC','49E hall, centre',PIN_ADC],['hallP','49E hall, perimeter',PIN_ADC],
+    ['thC','10k NTC, coil face',PIN_ADC],['thF','10k NTC, MOSFET',PIN_ADC],
+    ['pickup','Pickup coil in',PIN_ADC]]],
+  ['Pickup excitation',[
+    ['exc','Excitation out',PIN_ANY]]],
+  ['Magnetometer — I²C',[
+    ['sda','QMC5883P SDA',PIN_ANY],['scl','QMC5883P SCL',PIN_ANY]]],
+  ['Pulse oximeter — its own I²C',[
+    ['mSda','MAX30102 SDA',PIN_ANY],['mScl','MAX30102 SCL',PIN_ANY]]],
+  ['Biopotential front end — SPI',[
+    ['aSck','ADS SCK',PIN_ANY],['aMiso','ADS MISO',PIN_ANY],['aMosi','ADS MOSI',PIN_ANY],
+    ['aCs','ADS CS',PIN_ANY],['aDrdy','ADS DRDY',PIN_ANY]]]];
 /* Field list: key in the document, label, unit note, and the step the input uses. Area is in mm^2
    because that is the number a person measures; the firmware converts to m^2. */
 const PICK_FIELDS=[
@@ -821,8 +859,10 @@ const PICK_FIELDS=[
 function buildSettings(){
   if(cfgBuilt||!CFG)return;
   cfgBuilt=true;
-  $('#pinFields').innerHTML=PIN_ROLES.map(([k,lab,list])=>
-    '<div><label>'+lab+'</label><select class="txt" data-pin="'+k+'">'+pinOpts(list,CFG.pins[k])+'</select></div>').join('');
+  $('#pinFields').innerHTML=PIN_GROUPS.map(([title,roles])=>
+    '<h3 class="pingroup">'+title+'</h3><div class="fields">'+roles.map(([k,lab,list])=>
+      '<div><label>'+lab+'</label><select class="txt" data-pin="'+k+'">'+
+      pinOpts(list,CFG.pins[k])+'</select></div>').join('')+'</div>').join('');
   $('#pickFields').innerHTML=PICK_FIELDS.map(([k,lab,u,st])=>
     '<div><label>'+lab+'</label><input class="num" type="number" step="'+st+'" data-pk="'+k+'">'+
     '<div class="u">'+u+'</div></div>').join('');
@@ -892,6 +932,24 @@ function buildSettings(){
     '<div><label>Range</label><select class="txt" data-qmc="rng"><option value="0">&#177;30 G</option>'+
     '<option value="1">&#177;12 G</option><option value="2">&#177;8 G</option>'+
     '<option value="3">&#177;2 G</option></select></div>';
+  $('#devList').addEventListener('change',e=>{
+    const el=e.target.closest('[data-dev]');if(!el)return;
+    const d=DEVS.find(x=>x.k===el.dataset.dev);if(!d)return;
+    d.set(CFG,el.checked);
+    cfgTouch();fillSettings();
+  });
+    $('#cfgReset').onclick=async()=>{
+    await cmd('defaults');
+    // The board is the authority from here: drop anything of ours in flight, forget the revision
+    // so the next reply counts as new, and take what it now says.
+    cfgDirty=false;cfgPushing=0;cfgRev=0;
+    await cfgPull();
+    fillSettings();
+  };
+  $('#pinClear').onclick=()=>{
+    PIN_GROUPS.forEach(([,roles])=>roles.forEach(([k])=>{CFG.pins[k]=-1;}));
+    cfgTouch();fillSettings();
+  };
   $('#pinFields').addEventListener('change',e=>{
     const el=e.target.closest('[data-pin]');if(!el)return;
     CFG.pins[el.dataset.pin]=Number(el.value);cfgTouch();});
@@ -979,6 +1037,7 @@ function fillSettings(){
     if(el===document.activeElement)return;
     const k=el.dataset.qmc;
     el.value=k==='on'?(CFG.qmc.on?'1':'0'):String(CFG.qmc[k]);});
+  renderDevices();
   const ex=$('#pickExc');
   if(ex&&ex!==document.activeElement&&CFG.pickup.exc>0)ex.value=CFG.pickup.exc;
   $$('#pickMode button').forEach(b=>b.classList.toggle('on',(Number(b.dataset.on)===1)===(CFG.pickup.exc>0)));
@@ -1189,6 +1248,46 @@ function bioDraw(){
   drawChart($('#chBio'),{n:r.n,series:[{ys:r.a,color:cssVar('--acc')}],
     x0:-r.n/(r.fs||1),x1:0,xu:'s'});
   $('#bioCap').textContent='µV at the electrodes, band-passed · '+fmt(r.fs,0)+' SPS';
+}
+
+/* One place to switch each instrument on and off. They each have a card of their own further
+   down, but eight cards is eight places to look, and the first question is always "what is this
+   board supposed to have on it". A switch here, the details there. */
+const DEVS=[
+  {k:'qmc',   name:'Magnetometer',  on:c=>c.qmc.on,          set:(c,v)=>c.qmc.on=v,
+   pins:['sda','scl'],                        what:'QMC5883P on I²C'},
+  {k:'ads',   name:'Biopotential',  on:c=>Number(c.ads.chip)!==0, set:(c,v)=>c.ads.chip=v?1:0,
+   pins:['aSck','aMiso','aMosi','aCs'],       what:'ADS1220 / ADS1256 on SPI'},
+  {k:'max',   name:'Pulse oximeter',on:c=>c.max.on,          set:(c,v)=>c.max.on=v,
+   pins:['mSda','mScl'],                      what:'MAX30102 on its own I²C'},
+  {k:'strap', name:'Heart strap',   on:c=>c.strap.on,        set:(c,v)=>c.strap.on=v,
+   pins:[],                                   what:'Bluetooth — Polar H10 or any standard one'},
+  {k:'muse',  name:'Headband',      on:c=>c.muse.on,         set:(c,v)=>c.muse.on=v,
+   pins:[],                                   what:'Bluetooth — Muse, EEG and optical'}];
+
+function devStatus(d){
+  const missing=d.pins.filter(p=>Number(CFG.pins[p])<0);
+  if(!d.on(CFG))return d.what;
+  if(missing.length)return '<b>on, but '+missing.join(', ')+' not assigned</b>';
+  return d.pins.length?('<i>on</i> · '+d.pins.map(p=>'GPIO '+CFG.pins[p]).join(', ')
+                       ):'<i>on</i> · '+d.what;
+}
+
+function renderDevices(){
+  if(!CFG)return;
+  const rows=DEVS.map(d=>
+    '<div class="devrow"><span class="dn">'+d.name+'</span>'+
+    '<span class="ds">'+devStatus(d)+'</span>'+
+    '<span class="switch"><input type="checkbox" data-dev="'+d.k+'"'+(d.on(CFG)?' checked':'')+'><i></i></span></div>');
+  // The pickup has no flag of its own: it is fitted exactly when its input pin is assigned, and
+  // saying so is more honest than inventing a switch that only sets a pin to -1.
+  const pk=Number(CFG.pins.pickup)>=0;
+  rows.push('<div class="devrow"><span class="dn">Pickup coil</span>'+
+    '<span class="ds">'+(pk?('<i>on</i> · GPIO '+CFG.pins.pickup):'assign its input pin in Wiring')+
+    '</span><span class="small mut">'+(pk?'':'—')+'</span></div>');
+  $('#devList').innerHTML=rows.join('');
+  const n=DEVS.filter(d=>d.on(CFG)).length+(pk?1:0);
+  $('#devCount').textContent=n?(n+' on'):'all off';
 }
 
 function renderOx(){

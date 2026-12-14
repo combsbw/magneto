@@ -499,6 +499,22 @@ rings - it had simply been falling back to internal RAM every time. `PSRAM=opi` 
 The loop now checks its own stack high-water mark and the free heap every five seconds and
 complains below 1 kB and 24 kB respectively, so neither failure is silent again.
 
+### Nothing is fitted until you say so
+
+Every pin starts unassigned and every device starts off. A default pin assignment is a claim about
+hardware the firmware cannot see: it makes an unpopulated input read as a sensor sitting at mid
+supply, it starts an I²C bus onto pins that may be carrying something else, and it means "not
+fitted" has to be discovered and undone rather than simply left alone.
+
+Settings opens on a **Devices** card - one row per instrument, a switch, and what it still needs.
+A device switched on without its pins says so by name ("on, but mSda, mScl not assigned") rather
+than silently doing nothing. Below it, Wiring carries all fifteen pins grouped by what they belong
+to, with "Unassign everything" beside them and "Reset all settings" at the bottom of the tab for a
+board whose stored settings came from a firmware that did assign pins by default.
+
+The two I²C buses need **different** pins - they are separate peripherals, not two addresses on
+one bus - and anything analog has to sit on GPIO 1-10, because ADC2 belongs to Wi-Fi.
+
 ### Settings
 
 The probe **serialises its own settings document** (`probe/pcfg.h`) rather than storing the page's

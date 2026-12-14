@@ -107,10 +107,15 @@ struct ProbeCfg {
   MuseUi muse;
   PttUi ptt;
 
+  // NOTHING is fitted and nothing is switched on until someone says so. A default pin assignment
+  // is a claim about hardware this firmware cannot see: it makes an unpopulated input read as a
+  // sensor at 1.6 V, it starts an I2C bus onto pins that may be carrying something else entirely,
+  // and it means "not fitted" has to be discovered and undone rather than simply left alone. The
+  // numbers below are the only ones that cannot be wrong about a board nobody has described yet.
   void setDefaults() {
-    pins = ProbePins{1, 2, 3, 4, -1, -1, 5, 6, -1, -1, -1, -1, -1, -1, -1};
+    pins = ProbePins{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     pk = PickupUi{50.f, 100.f, 1.f, 1.f, 0.5f, 0.f, 0.05f};
-    qmc = QmcUi{true, 3, 3, 2};
+    qmc = QmcUi{false, 3, 3, 2};
     ads = AdsUi{ADS_NONE, BIO_ECG, 0.f, 0.f, 2.048f, true, true, 60, 0};
     max = MaxUi{false, true, 100.f, 6.4f, 3, 1, 2};
     strap = StrapUi{false, ""};

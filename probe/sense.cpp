@@ -71,6 +71,10 @@ static int sChan[ROLE_N] = {-1, -1, -1, -1, -1, -1};
 static int sFitted = 0;                       // how many roles are in the scan
 static inline bool roleOn(int r) { return sChan[r] >= 0; }
 static bool sAdcUp = false;
+// "Nothing analog is fitted" is a valid, stable state, not a failure: a board that measures only
+// over I2C, SPI or Bluetooth has no ADC to start. Retrying it every half second is a busy loop
+// that scrolls the log and tells nobody anything, so the scan idles instead until a pin changes.
+static bool sNoAnalog = false;
 static volatile bool sHold = false;
 static volatile bool sRestart = false;
 static volatile bool sBounce = false;
@@ -261,7 +265,12 @@ static bool adcStart() {
     mask |= 1u << sChan[r];
     order[sFitted++] = r;
   }
-  if (!sFitted) { Serial.println("sense: nothing analog is fitted, ADC stays off"); return false; }
+  if (!sFitted) {
+    if (!sNoAnalog) Serial.println("sense: nothing analog is fitted, ADC stays off");
+    sNoAnalog = true;
+    return false;
+  }
+  sNoAnalog = false;
   for (uint32_t hz : kAdcTry) {
     // Size each GDMA descriptor near the 4092-byte single-descriptor limit (~12.8 ms per EOF across
     // all rate steps, always a multiple of the 16-byte 4-channel scan) so the 5-descriptor hardware
@@ -739,7 +748,7 @@ static void senseTask(void*) {
       vTaskDelay(pdMS_TO_TICKS(50));
       continue;
     }
-    if (sRestart || !sAdcUp) {
+    if (sRestart || (!sAdcUp && !sNoAnalog)) {
       sRestart = false;
       sBounce = false;
       sumV[0] = sumV[1] = 0;
@@ -754,6 +763,17 @@ static void senseTask(void*) {
         vTaskDelay(pdMS_TO_TICKS(500));
         continue;
       }
+    }
+    // Nothing analog fitted: there is no DMA controller to read from, and falling through to read
+    // one that was never started is not a quiet no-op - it is a driver call on uninitialised
+    // state. Idle here instead, publishing so the page still gets a snapshot, until a pin change
+    // arrives as sRestart and the block above gets another go.
+    if (sNoAnalog) {
+      sMeasHz = 0;
+      thermWindow(millis());
+      publishSnap();
+      vTaskDelay(pdMS_TO_TICKS(250));
+      continue;
     }
     if (sBounce) {
       sBounce = false;
@@ -959,6 +979,7 @@ static void fftTask(void*) {
 // ---- public API -------------------------------------------------------------------------------------------------------
 bool senseBegin(int hallC, int hallP, int thC, int thF, int bat, int pickup) {
   static bool once = false;
+  sNoAnalog = false;          // a new pin set deserves another look, whatever the last one was
   sGpio[ROLE_HALL_C] = hallC; sGpio[ROLE_HALL_P] = hallP; sGpio[ROLE_PICKUP] = pickup;
   sGpio[ROLE_TH_C] = thC; sGpio[ROLE_TH_F] = thF; sGpio[ROLE_BAT] = bat;
   if (once) { sRestart = true; return true; }
